@@ -156,6 +156,25 @@ class SettingsTest {
     }
 
     @Test
+    fun only_a_secret_that_can_never_open_counts_as_lost() {
+        assertTrue(Vault.isLost(javax.crypto.AEADBadTagException()))
+        assertFalse(Vault.isLost(java.security.InvalidKeyException()))
+    }
+
+    @Test
+    fun a_failed_export_says_so() {
+        val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        activity.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT), 1)
+        val sent = shadowOf(activity).nextStartedActivityForResult.intent
+        shadowOf(activity).receiveResult(sent, android.app.Activity.RESULT_OK, Intent().setData(Uri.parse("content://nowhere/file")))
+        val done = java.util.concurrent.CountDownLatch(1)
+        Core.onIo { done.countDown() }
+        assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(context.getString(R.string.export_failed) in texts(activity.window.decorView))
+    }
+
+    @Test
     fun a_personal_build_has_a_field_to_try_the_keyboard_in() {
         val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
         fun fields(view: View): List<EditText> = when (view) {

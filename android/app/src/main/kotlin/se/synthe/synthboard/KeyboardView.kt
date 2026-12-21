@@ -392,14 +392,16 @@ class KeyboardView(context: Context, private val send: (Event) -> Unit) : View(c
             MotionEvent.ACTION_MOVE -> {
                 for (pointer in 0 until event.pointerCount) {
                     val pointerId = event.getPointerId(pointer)
+                    // One finger draws a word: a second one would zigzag the trail.
+                    val drawing = pointer == 0
                     for (h in 0 until event.historySize) {
                         val x = event.getHistoricalX(pointer, h)
                         val y = event.getHistoricalY(pointer, h) - shift
                         send(Event.Move(pointerId, x, y, event.getHistoricalEventTime(h).toULong()))
-                        addTrailPoint(x, y)
+                        if (drawing) addTrailPoint(x, y)
                     }
                     send(Event.Move(pointerId, event.getX(pointer), event.getY(pointer) - shift, t))
-                    addTrailPoint(event.getX(pointer), event.getY(pointer) - shift)
+                    if (drawing) addTrailPoint(event.getX(pointer), event.getY(pointer) - shift)
                 }
                 if (trailActive) {
                     onGestureMoved()

@@ -96,6 +96,6 @@ cargo audit -q
 [ -z "$(git status --porcelain)" ] || fail "the tree has uncommitted changes"
 # Signing touches the signed file at any later time, so the build is judged on what it wrote.
 [ "$(modified "$unsigned")" -ge "$(git log -1 --format=%ct)" ] || fail "the APK is older than HEAD"
-contents() { unzip -v "$1" | awk '$8 ~ /\// && $8 !~ /^META-INF/ { print $7, $8 }' | sort; }
+contents() { unzip -v "$1" | awk '$7 ~ /^[0-9a-f]+$/ && length($7) == 8 && $8 !~ /^META-INF/ { print $7, $8 }' | sort; }
 [ "$(contents "$apk")" = "$(contents "$unsigned")" ] || fail "the signed APK is not this build"
 echo "Release checks passed."

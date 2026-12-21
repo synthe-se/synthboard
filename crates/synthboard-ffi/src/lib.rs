@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn a_step_answers_and_memory_says_whether_it_opened() {
         let keyboard = Keyboard::new();
-        let shown = Event::Shown { field: Field::default(), before: String::new(), after: String::new(), cursor: 0 };
+        let shown = Event::Shown { field: Field::default(), before: String::new(), after: String::new(), start: 0, end: 0 };
         let Some(Reply::Stepped { step }) = answer(&keyboard, &Call::Step { event: shown }) else {
             unreachable!("a step always answers");
         };

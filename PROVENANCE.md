@@ -1,6 +1,6 @@
 # Provenance
 
-Every external item that enters this repository is logged here, so that the licence can be chosen later with full knowledge.
+Every external item that enters this repository is logged here, so that what the Apache-2.0 code ships with, and may publish, is known.
 
 ## Data
 

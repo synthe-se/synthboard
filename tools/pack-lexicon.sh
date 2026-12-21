@@ -17,12 +17,16 @@ mkdir -p "$(dirname "$out")"
 # for a language where it is reasonably common, so that `il` in the English
 # list does not make it English. Below that it stays usable, without language.
 language() {
-    zstd -dc "$1" | tail -n +2 | awk -F, -v bit="$2" 'NF == 2 && $2 >= 20 { print $1 "," $2 "," ($2 >= 50 ? bit : 0) }'
+    # Through a file: the shell ignores a failure inside a pipe, and would ship half a list.
+    zstd -qdfo "$out.list" "$1"
+    tail -n +2 "$out.list" | awk -F, -v bit="$2" 'NF == 2 && $2 >= 20 { print $1 "," $2 "," ($2 >= 50 ? bit : 0) }'
 }
 {
     language "$lists/$french.lex.csv.zst" "$first_language"
     language "$lists/$english.lex.csv.zst" "$second_language"
-} > "$out"
+} > "$out.new"
+rm -f "$out.list"
+mv "$out.new" "$out"
 wc -lc "$out"
 
 # Context, from the subtitle counts in data/raw/ngrams.

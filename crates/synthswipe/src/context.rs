@@ -27,12 +27,13 @@ pub fn tokens(line: &str) -> Vec<String> {
     words
 }
 
+/// Puts the log of a corpus count on the scale of the word lists.
+pub(crate) const WEIGHT_PER_NAT: f32 = 16.0;
+
 /// A lexicon weight from a count in spoken language: its log, on the 0 to 255
 /// scale of lexicon weights.
 #[must_use]
 pub fn spoken_weight(count: u32) -> f32 {
-    /// Puts the log of a corpus count on the scale of the word lists.
-    const WEIGHT_PER_NAT: f32 = 16.0;
     (1.0 + count as f32).ln() * WEIGHT_PER_NAT
 }
 
@@ -93,7 +94,10 @@ impl Bigrams {
     /// for being common.
     pub fn compile_into(&self, min_count: u32, min_nats: f64, entries: &mut Vec<(u32, i8)>) {
         let words: HashMap<u32, &str> = self.ids.iter().map(|(word, &id)| (id, &**word)).collect();
-        for (&(first, second), &count) in &self.pairs {
+        // In a fixed order: two pairs can share a hash, and the first one keeps it.
+        let mut pairs: Vec<_> = self.pairs.iter().collect();
+        pairs.sort_unstable();
+        for (&(first, second), &count) in pairs {
             if count < min_count {
                 continue;
             }
@@ -191,6 +195,12 @@ impl Affinities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_count_weighs_its_log() {
+        assert!(spoken_weight(0).abs() < 1e-6);
+        assert!((spoken_weight(9) - 36.841).abs() < 1e-2);
+    }
 
     #[test]
     fn elided_words_end_on_their_apostrophe() {

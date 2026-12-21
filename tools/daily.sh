@@ -21,11 +21,15 @@ tailscale file get --conflict=rename "$inbox" > /dev/null 2>&1 || true
 set -- "$inbox"/*.sealed*
 if [ -e "$1" ]; then
     opened="$personal/opened.tmp"
+    rm -f "$opened"
     for file in "$@"; do
-        ./target/release/trace_keys open "$file" "$opened" "$personal"/trace*.key
+        # What opened is kept either way, and a file with a refused record stays for its key.
+        whole=yes
+        ./target/release/trace_keys open "$file" "$opened" "$personal"/trace*.key || whole=no
+        [ ! -e "$opened" ] || ./target/release/traces ingest "$archive" "$opened"
+        rm -f "$opened"
+        [ "$whole" = no ] || rm -f "$file"
     done
-    ./target/release/traces ingest "$archive" "$opened"
-    rm -f "$@" "$opened"
 else
     echo "Nothing new. Send your traces from Synthboard's settings."
 fi

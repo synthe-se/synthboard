@@ -114,8 +114,7 @@ pub fn popup_of(text: &str, purpose: Purpose) -> Vec<String> {
     POPUPS
         .iter()
         .find(|(key, _)| *key == lower)
-        .map(|(_, items)| items.split(' ').map(str::to_owned).collect())
-        .unwrap_or_default()
+        .map_or_default(|(_, items)| items.split(' ').map(str::to_owned).collect())
 }
 
 /// A key placed on the screen, in pixels.

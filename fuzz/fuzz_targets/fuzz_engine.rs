@@ -96,7 +96,8 @@ fn event(chunk: &[u8]) -> Event {
             field: Field { input_type: u32::from(chunk[13]) | (u32::from(chunk[14]) << 12), ime_options: u32::from(chunk[15]) << 20 },
             before: text(chunk[13]),
             after: text(chunk[14]),
-            cursor: number,
+            start: number,
+            end: u32::from(chunk[15]) * 4,
         },
         2 => Event::Hidden,
         3 | 4 => Event::Down { pointer, x, y, t },
@@ -188,7 +189,7 @@ fuzz_target!(|data: &[u8]| {
     engine.set_trace_key([9; 32]);
     engine.set_memory_key([7; 32]);
     engine.step(Event::Resize { width: 1080.0, screen_height: 2424.0, density: 2.625 });
-    let shown = engine.step(Event::Shown { field: Field { input_type: 1, ime_options: 0 }, before: String::new(), after: String::new(), cursor: 0 });
+    let shown = engine.step(Event::Shown { field: Field { input_type: 1, ime_options: 0 }, before: String::new(), after: String::new(), start: 0, end: 0 });
     engine.load_memory("bonjour\t2\n<s>\tbonjour\t2\n^GitHub\n!merge\n");
     let script = data.first().copied().unwrap_or(0);
     if script & SWIPES_PAIR != 0 {

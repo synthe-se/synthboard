@@ -18,5 +18,5 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(block_lines, lines);
     let (merged, _) = merge(&text, &[text.to_string()]);
     assert!(merged.lines().all(is_sound));
-    assert_eq!(merge(&merged, std::slice::from_ref(&merged)).1, 0);
+    assert_eq!(merge(&merged, std::slice::from_ref(&merged)), (merged.clone(), 0));
 });

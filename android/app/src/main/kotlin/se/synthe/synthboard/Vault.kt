@@ -1,8 +1,11 @@
 package se.synthe.synthboard
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -45,6 +48,12 @@ class Vault(private val key: () -> SecretKey) {
 
         /** Destroys the key, which is what truly erases: flash keeps deleted files. */
         fun forget() = store().deleteEntry(ALIAS)
+
+        /**
+         * Whether the secret can never be opened again. A locked phone refuses too, with an
+         * `InvalidKeyException` of its own, and there waiting is enough.
+         */
+        fun isLost(failure: GeneralSecurityException) = failure is AEADBadTagException || failure is KeyPermanentlyInvalidatedException
 
         private fun deviceKey(): SecretKey {
             (store().getKey(ALIAS, null) as? SecretKey)?.let { return it }

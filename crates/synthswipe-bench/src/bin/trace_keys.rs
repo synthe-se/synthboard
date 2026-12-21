@@ -46,7 +46,8 @@ fn open_all(sealed_path: &str, output: &str, secret_paths: &[&str]) -> Result<()
         }
     }
     println!("{opened} records opened, {failed} refused.");
-    Ok(())
+    // The caller deletes what was opened, so a record left behind must stop it.
+    if failed > 0 { Err(format!("{sealed_path} keeps {failed} records that none of these keys opens").into()) } else { Ok(()) }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
