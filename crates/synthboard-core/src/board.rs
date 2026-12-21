@@ -57,12 +57,13 @@ const AZERTY: &str = "a z e r t y u i o p\n\
 const QWERTY: &str = "q w e r t y u i o p\n\
                       gap:0.5 a s d f g h j k l gap:0.5\n\
                       shift:1.5 z x c v b n m del:1.5";
+// Both pages follow Gboard's, as the row heights do, so that thumb memory carries over.
 const SYMBOLS: &str = "1 2 3 4 5 6 7 8 9 0\n\
-                       @ # € % & - + ( ) /\n\
+                       @ # € _ & - + ( ) /\n\
                        more:1.5 * \" ' : ; ! ? del:1.5";
 const MORE_SYMBOLS: &str = "~ ` | • √ π ÷ × ¶ ∆\n\
-                            £ $ ¥ ^ ° = { } [ ]\n\
-                            sym:1.5 \\ © ® ™ « » _ del:1.5";
+                            £ ¥ $ ¢ ^ ° = { } \\\n\
+                            sym:1.5 % © ® ™ ✓ [ ] del:1.5";
 const NUMBERS: &str = "1 2 3 -:1\n\
                        4 5 6 ,\n\
                        7 8 9 del\n\
@@ -77,13 +78,14 @@ const DATE: &str = "1 2 3 /\n\
                     abc 0 space enter";
 const LETTER_BOTTOM: &str = "sym:1.5 , emoji space:4 . enter:1.5";
 const SYMBOL_BOTTOM: &str = "abc:1.5 , emoji space:4 . enter:1.5";
+const MORE_SYMBOL_BOTTOM: &str = "abc:1.5 < emoji space:4 > enter:1.5";
 const PASSWORD_BOTTOM: &str = "sym:1.5 , space:5 . enter:1.5";
 const URL_BOTTOM: &str = "sym:1.5 / space:5 . enter:1.5";
 const EMAIL_BOTTOM: &str = "sym:1.5 @ space:5 . enter:1.5";
 
 const DIGITS: &str = "1234567890";
 
-/// Accent popups by base letter, first listed preselected (A-1).
+/// Popups by base character, first listed preselected (A-1).
 const POPUPS: &[(char, &str)] = &[
     ('a', "à â æ ä"),
     ('e', "é è ê ë €"),
@@ -95,6 +97,18 @@ const POPUPS: &[(char, &str)] = &[
     ('n', "ñ"),
     ('\'', "’ ‹ ›"),
     ('"', "« » “ ”"),
+    ('€', "$ £ ¥ ¢"),
+    ('-', "– — ·"),
+    ('+', "±"),
+    ('*', "† ‡ ★"),
+    ('(', "< { ["),
+    (')', "> } ]"),
+    ('<', "‹ ≤ «"),
+    ('>', "› ≥ »"),
+    ('=', "≠ ≈ ∞"),
+    ('%', "‰"),
+    ('!', "¡"),
+    ('?', "¿"),
 ];
 
 /// Endings offered by the `.` of an address field.
@@ -214,7 +228,7 @@ impl Board {
             (Layer::Alpha, Alphabet::Azerty) => [AZERTY, bottom],
             (Layer::Alpha, Alphabet::Qwerty) => [QWERTY, bottom],
             (Layer::Symbols, _) => [SYMBOLS, SYMBOL_BOTTOM],
-            (Layer::MoreSymbols, _) => [MORE_SYMBOLS, SYMBOL_BOTTOM],
+            (Layer::MoreSymbols, _) => [MORE_SYMBOLS, MORE_SYMBOL_BOTTOM],
             (Layer::Numbers, _) => [NUMBERS, ""],
             (Layer::Phone, _) => [PHONE, ""],
             (Layer::Date, _) => [DATE, ""],
@@ -314,6 +328,16 @@ mod tests {
             assert!(board.layout.is_some());
             for letter in 'a'..='z' {
                 assert!(index_of(&board, &letter.to_string()).is_some(), "{letter}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_ascii_symbol_has_a_key_since_a_password_may_hold_any() {
+        for purpose in [Purpose::Text, Purpose::Password] {
+            let boards = [Layer::Symbols, Layer::MoreSymbols].map(|layer| Board::new(Alphabet::Azerty, layer, purpose, PHONE, 1.0));
+            for symbol in ('!'..='~').filter(|symbol| !symbol.is_ascii_alphabetic()) {
+                assert!(boards.iter().any(|board| index_of(board, &symbol.to_string()).is_some()), "{symbol}");
             }
         }
     }
