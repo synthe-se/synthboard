@@ -12,9 +12,9 @@ publish = false
 [dependencies]
 ort = { version = "=2.0.0-rc.15" }
 ndarray = "0.17"
-prost = "=0.14.4"
+prost = "=0.14.6"
 synthswipe = { path = "../../crates/synthswipe" }
 
 [build-dependencies]
-prost-build = "=0.14.4"
+prost-build = "=0.14.6"
 protox = "=0.10.0"
