@@ -1,10 +1,10 @@
 #!/bin/sh
-# Packs the model for the keyboard: the key head, then the encoder in ONNX
-# Runtime's format, from the training tree on the owner's Mac.
+# Packs a model directory for the keyboard: the key head, then the encoder in ONNX Runtime's
+# format. A model refined on personal traces is packed the same way, from the encrypted volume.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-model="$root/data/raw/neural-spike/model"
+model=${1:?usage: pack-neural.sh MODEL_DIR}
 out="$root/android/app/src/main/assets/neural.bin"
 
 # The key head has one size, which the Rust loader fixes: a stale file must not pass.

@@ -1,6 +1,6 @@
 //! Trains the swipe model on gestures exported by `synthswipe-bench --export`, and hands the
-//! result to `training/quant`. Only public gestures go in: see the training section of
-//! `CONTRIBUTING.md`.
+//! result to `training/quant`. Only public gestures go in, unless `--private` names the owner's,
+//! whose weights then stay on the encrypted volume: see the training section of `CONTRIBUTING.md`.
 
 mod data;
 mod decode;
@@ -30,6 +30,7 @@ use synthswipe::{FRAMES, Lexicon, Params, decode_in_context};
 const USAGE: &str = "usage:
   neural-train train --data DIR --lexicon FILE --out DIR [--name N] [--width W] [--epochs E]
                      [--cap C] [--seed S] [--sources A,B,C] [--resume CHECKPOINT] [--lr R]
+                     [--private DIR]
   neural-train eval CHECKPOINT --data DIR --lexicon FILE [--width W] [--limit L]
   neural-train head CHECKPOINT OUT_DIR [--width W]
   neural-train export CHECKPOINT OUT_DIR --data DIR [--width W]
@@ -95,17 +96,44 @@ struct Inputs {
     lexicon: Option<PathBuf>,
     /// The HeliBoard group held for tuning, where that optional set is present.
     tune: Option<u32>,
+    /// Where the owner's own gestures are, for a model only they will use.
+    private: Option<PathBuf>,
 }
 
 /// Personal traces never train a model that could be published, so a path that names them stops
 /// here. This is a guard against a slip, not a proof: nothing else reads such a path.
 fn public_only(path: &Path) -> PathBuf {
-    let real = path.canonicalize().unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
-    // Both forms, since `data/raw/personal` is a link to the encrypted volume.
-    if path.components().chain(real.components()).any(|part| part.as_os_str() == "personal") {
-        fail("personal data must not enter training");
+    let real = real_path(path);
+    if is_personal(path, &real) {
+        fail("personal data only enters training through --private");
     }
     real
+}
+
+/// The other way round: what `--private` reads, and whatever is made from it, stays on the volume.
+fn private_only(path: &Path) -> PathBuf {
+    let real = real_path(path);
+    if !is_personal(path, &real) {
+        fail(&format!("{} is not under a `personal` directory, where private weights must stay", path.display()));
+    }
+    real
+}
+
+/// Whatever is made from the owner's weights is as private as they are.
+fn as_private_as(checkpoint: &str, out: &str) {
+    let path = Path::new(checkpoint);
+    if is_personal(path, &real_path(path)) {
+        private_only(Path::new(out));
+    }
+}
+
+fn real_path(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())))
+}
+
+/// Both forms, since `data/raw/personal` is a link to the encrypted volume.
+fn is_personal(path: &Path, real: &Path) -> bool {
+    path.components().chain(real.components()).any(|part| part.as_os_str() == "personal")
 }
 
 fn fail(message: &str) -> ! {
@@ -122,11 +150,16 @@ impl Inputs {
         let dir = public_only(Path::new(args.need("--data")));
         let lexicon = args.flag("--lexicon").map(|path| public_only(Path::new(path)));
         let tune = has_set(&dir, HELIBOARD).then(|| smaller_group(&Set::load(&dir, HELIBOARD)));
-        Self { dir, lexicon, tune }
+        let private = args.flag("--private").map(|path| private_only(Path::new(path)));
+        if private.is_some() {
+            private_only(Path::new(args.need("--out")));
+        }
+        Self { dir, lexicon, tune, private }
     }
 
     fn set(&self, name: &str) -> Set {
-        Set::load(&self.dir, name)
+        let owners = self.private.as_deref().filter(|_| name.starts_with(OWNER));
+        Set::load(owners.unwrap_or(&self.dir), name)
     }
 
     fn entries(&self) -> Vec<(String, f32, u8)> {
@@ -144,6 +177,10 @@ impl Inputs {
 const FUTO_DEV: &str = "futo-dev";
 const FUTO_FIVE: &str = "futo-5";
 const HELIBOARD: &str = "heliboard-fr";
+/// Starts the name of each set of the owner's gestures, which only `--private` can reach.
+const OWNER: &str = "owner-";
+/// The part that chooses between runs. `owner-test` is never read here: it judges the packed model.
+const OWNER_TUNE: &str = "owner-tune";
 
 // ---------- evaluation sets ----------
 struct Eval {
@@ -187,6 +224,9 @@ fn eval_sets(i: &Inputs, limit: usize) -> Vec<Eval> {
     }
     let records = every_nth(&i.set(FUTO_FIVE), limit, |r| is_azerty(r) && r.session % HELDOUT_EVERY == 0);
     sets.push(Eval { name: "futo-5 fr azerty".into(), records });
+    if i.private.is_some() {
+        sets.push(Eval { name: "owner".into(), records: every_nth(&i.set(OWNER_TUNE), limit, |_| true) });
+    }
     sets
 }
 
@@ -354,6 +394,7 @@ fn train_pool(i: &Inputs, sources: &[String]) -> Vec<Record> {
     for name in sources {
         let (file, keep): (&str, Keep) = match name.as_str() {
             "futo-5-rest" => (FUTO_FIVE, Box::new(|r| !(is_azerty(r) && r.session % HELDOUT_EVERY == 0))),
+            "futo-5-azerty" => (FUTO_FIVE, Box::new(|r| is_azerty(r) && r.session % HELDOUT_EVERY != 0)),
             "futo-5-en" => (FUTO_FIVE, Box::new(|r| !is_azerty(r))),
             "heliboard-half" => (HELIBOARD, Box::new(move |r| Some(r.session) == tune && half_key(r) % 2 == 1)),
             other => (other, Box::new(|_| true)),
@@ -560,6 +601,9 @@ fn main() {
                 resume: args.flag("--resume").map(str::to_owned),
                 lr: args.get("--lr", BASE_LR),
             };
+            if let Some(checkpoint) = &options.resume {
+                as_private_as(checkpoint, args.need("--out"));
+            }
             train(&Inputs::new(&args), options);
         }
         Some("eval") => {
@@ -568,8 +612,14 @@ fn main() {
             let m = checkpoint(args.at(1), width, &d);
             evaluate(&m, &eval_sets(&i, args.get("--limit", FULL_EVAL)), &shared(&i), &d, true);
         }
-        Some("head") => head(args.at(1), width, args.at(2)),
-        Some("export") => export(&Inputs::new(&args), args.at(1), width, args.at(2)),
+        Some("head") => {
+            as_private_as(args.at(1), args.at(2));
+            head(args.at(1), width, args.at(2));
+        }
+        Some("export") => {
+            as_private_as(args.at(1), args.at(2));
+            export(&Inputs::new(&args), args.at(1), width, args.at(2));
+        }
         Some("evalq") => evalq(&Inputs::new(&args), args.at(1), width, args.at(2)),
         #[cfg(feature = "onnx")]
         Some("prod") => shipped::prod(&Inputs::new(&args), args.at(1)),

@@ -1,36 +1,28 @@
 #!/bin/sh
-# Builds the keyboard's word list from the benchmark dictionaries: `word,weight,language`
-# lines, French and English merged, with words below weight 20 dropped: they cost memory and win no gesture.
+# Builds the word list and the context tables from free sources, which `fetch-corpora.py` and
+# PROVENANCE.md name. Each count goes to a file, never down a pipe: the shell ignores a
+# failure there, and would ship half a table.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-lists="$root/data/raw/heliboard-word-list-csvs/compressed/unsorted"
-french=17965a492f20ab1ba06f95704f9754a1f82e54be6581c50bb1d11b37e12a85a0
-english=bd950ef4b57655120eee65cee62a5d216a63f721d9a8bb759ce2022437840443
-out="$root/android/app/src/main/assets/lexicon.csv"
-
+assets="$root/android/app/src/main/assets"
+raw="$root/data/raw"
 bin="$root/target/release"
 eval "$("$bin/shared_numbers")"
 
-mkdir -p "$(dirname "$out")"
-# The third column is the language, as bits. A word only counts
-# for a language where it is reasonably common, so that `il` in the English
-# list does not make it English. Below that it stays usable, without language.
-language() {
-    # Through a file: the shell ignores a failure inside a pipe, and would ship half a list.
-    zstd -qdfo "$out.list" "$1"
-    tail -n +2 "$out.list" | awk -F, -v bit="$2" 'NF == 2 && $2 >= 20 { print $1 "," $2 "," ($2 >= 50 ? bit : 0) }'
-}
-{
-    language "$lists/$french.lex.csv.zst" "$first_language"
-    language "$lists/$english.lex.csv.zst" "$second_language"
-} > "$out.new"
-rm -f "$out.list"
-mv "$out.new" "$out"
-wc -lc "$out"
+uv run -q --no-project --with spylls==0.1.7 python3 "$root/tools/pack-lexicon.py" "$first_language" "$second_language"
+wc -lc "$assets/lexicon.csv"
+# CC BY asks for the authors, and a public release carries this list beside the APK.
+cat "$raw"/youtube-commons/credits/*.tsv | sort -u > "$raw/credits.tsv"
 
-# Context, from the subtitle counts in data/raw/ngrams.
-ngrams="$root/data/raw/ngrams"
-assets="$root/android/app/src/main/assets"
-"$bin/compile_affinity" "$assets/affinity.bin" 10 0.5 "$ngrams/fr.txt" "$ngrams/en.txt"
-"$bin/next_words" "$assets/next.tsv" 200 "$ngrams/fr.txt" "$ngrams/en.txt"
+# No limit on the words read, and a pair seen less than three times is noise.
+all_words=2000000000
+min_pair=3
+mkdir -p "$raw/counts"
+for pair in fr:fra en:eng; do
+    cat "$raw/youtube-commons/${pair%:*}"/*.txt "$raw/tatoeba/${pair#*:}.txt" > "$raw/counts/text"
+    "$bin/ngrams" "$raw/counts/${pair%:*}.txt" $all_words $min_pair < "$raw/counts/text"
+done
+rm "$raw/counts/text"
+"$bin/compile_affinity" "$assets/affinity.bin" 10 0.5 "$raw/counts/fr.txt" "$raw/counts/en.txt"
+"$bin/next_words" "$assets/next.tsv" 50 "$raw/counts/fr.txt" "$raw/counts/en.txt"

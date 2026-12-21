@@ -1,5 +1,6 @@
 # SHA-256 of what a release must carry, read by tools/check-release.sh.
 # Update a line in the commit that deliberately changes that file.
-1c6ed962f850721f328e90bddbf6dd24af4aee923f7a4f602d9ce1966675ca73  assets/neural.bin
+40f65c213bf18293d92231a1b417bda5a1fb85b5a3788fedede53f5b1c72c7d8  assets/neural.bin
+0ab8a592b2d169ab1d97dd5c041dcf8d825bf7a58d18fab1309e6ea76507bbca  public/neural.bin
 b18e373033493c6599651c16e8b4faf73a1029603cfb297efcd41014c2007aad  assets/trace.pub
-13f35cfd40cb62b7f7801fdda99235c3a3491a266e45429a2d467dee5ba07154  libonnxruntime.a
+3a1dfa8d31fc08a803b5a519d772af90e48e816d13b8ab566d8caca420bf56d7  libonnxruntime.a

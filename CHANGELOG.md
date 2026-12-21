@@ -8,5 +8,9 @@ Nothing has been released yet. So far:
 - A decoder that reads gestures with geometry and a very small on-device network, then uses the sentence to rank and revise words.
 - A memory of corrections, encrypted on the phone, which leaves RAM whenever the keyboard hides.
 - An automatic correction that knows a missing, added, swapped or doubled letter, corrects a whole word even when it is typed in two goes, and leaves handles, paths and likely new words alone.
+- Words and context from free sources only, so that a full build may be shared: Android's own lists, weighted by how people speak in openly licensed videos.
+- ONNX Runtime 1.32.0, built from its public sources by `tools/build-ort.sh`.
+- A swipe model that its owner can refine on their own gestures, which never leaves their encrypted volume and their own build.
+- Symbol pages laid out like Gboard's, with `<` and `>`, which were missing, and variants on a long press.
 - No permissions, no network code and no telemetry, checked on every release by `tools/check-release.sh`.
 - A public release mode without tracing, third-party notices in Settings, CI for what needs no private data, and a training pipeline for public gestures.

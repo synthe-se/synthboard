@@ -398,6 +398,76 @@ const SLICES: [Slice; 5] = [
     ("9+ letters", |word| letters(word) >= 9),
 ];
 
+/// Writes the public gestures for training. The lexicon only fills a field the records leave out.
+fn export_public(root: &Path, directory: &Path, units: load::Units, min_weight: f32) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let futo = root.join("swipe.futo.org");
+    let layouts_directory = futo.join("swipe-5/layouts");
+    let lexicon = deployed(root, None)?.language.lexicon;
+    let filter = FutoFilter {
+        layouts_directory: &layouts_directory,
+        french: Arc::clone(&lexicon),
+        english: lexicon,
+        french_affinities: None,
+        english_affinities: None,
+        tuning_only: false,
+        max_rows: usize::MAX,
+        units,
+    };
+    let sources = [
+        ("futo-train", "train.jsonl"),
+        ("futo-dev", "dev.jsonl"),
+        ("futo-test", "test.jsonl"),
+        ("futo-2", "swipe-2/swipe2.jsonl"),
+        ("futo-3", "swipe-3/swipe3.jsonl"),
+        ("futo-4", "swipe-4/swipe4.jsonl"),
+        ("futo-5", "swipe-5/swipe5.jsonl"),
+    ];
+    for (name, file) in sources {
+        let mut writer = export::Writer::create(directory, name)?;
+        load::futo_each(&futo.join(file), &filter, |gesture, session| writer.write(&gesture.word, &gesture.layout, &gesture.samples, session))?;
+        eprintln!("{name}: {} gestures", writer.finish()?);
+    }
+    // Share-alike, so optional.
+    let heliboard = root.join("heliboard-gesture-data");
+    if heliboard.exists() {
+        let lexicons = Lexicons::new(root.join("heliboard-word-list-csvs/compressed/unsorted"), min_weight, None, units);
+        let mut writer = export::Writer::create(directory, "heliboard-fr")?;
+        for gesture in load::heliboard(&heliboard, "fr", "fr", usize::MAX, &lexicons)? {
+            writer.write(&gesture.word, &gesture.layout, &gesture.samples, if gesture.tuning { "tune" } else { "test" })?;
+        }
+        eprintln!("heliboard-fr: {} gestures", writer.finish()?);
+    }
+    Ok(())
+}
+
+/// Of six equal parts of the owner's gestures by age, the oldest train, the next one chooses
+/// between runs, and the newest two judge the result and nothing else.
+const OWNER_PARTS: usize = 6;
+const OWNER_FIT_PARTS: usize = 3;
+const OWNER_TUNE_PARTS: usize = 1;
+
+/// Writes the owner's gestures for a private training. They are plain traces, so they may only
+/// go where the traces already live.
+fn export_owner(root: &Path, directory: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
+    if !directory.canonicalize()?.starts_with(root.join("personal").canonicalize()?) {
+        return Err("the owner's gestures stay on the encrypted volume: export under data/raw/personal".into());
+    }
+    let mut known: Vec<Traced> = parse(&std::fs::read_to_string(root.join("personal/traces.tsv"))?).into_iter().filter(|gesture| gesture.truth.is_some()).collect();
+    known.sort_by_key(|gesture| gesture.session);
+    let part = known.len() / OWNER_PARTS;
+    let fit = part * OWNER_FIT_PARTS;
+    let tune = fit + part * OWNER_TUNE_PARTS;
+    for (name, part) in [("owner-fit", known.get(..fit)), ("owner-tune", known.get(fit..tune)), ("owner-test", known.get(tune..))] {
+        let mut writer = export::Writer::create(directory, name)?;
+        for gesture in part.unwrap_or_default() {
+            let (Some(truth), Ok(layout)) = (&gesture.truth, layout_of(&gesture.keys)) else { continue };
+            writer.write(&truth.to_lowercase(), &layout, &gesture.samples, &gesture.session.unwrap_or_default().to_string())?;
+        }
+        eprintln!("{name}: {} gestures", writer.finish()?);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut root = PathBuf::from("data/raw");
@@ -450,6 +520,10 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             _ => root = PathBuf::from(argument),
         }
     }
+    if let Some(directory) = &export_directory {
+        std::fs::create_dir_all(directory)?;
+        return if personal { export_owner(&root, directory) } else { export_public(&root, directory, units, min_weight) };
+    }
     if personal {
         let text = std::fs::read_to_string(root.join("personal/traces.tsv"))?;
         #[cfg(feature = "onnx")]
@@ -488,41 +562,6 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         started.elapsed().as_millis()
     );
 
-    if let Some(directory) = &export_directory {
-        std::fs::create_dir_all(directory)?;
-        let layouts_directory = futo.join("swipe-5/layouts");
-        let filter = FutoFilter {
-            layouts_directory: &layouts_directory,
-            french: french.clone(),
-            english: english.clone(),
-            french_affinities: None,
-            english_affinities: None,
-            tuning_only: false,
-            max_rows: usize::MAX,
-            units,
-        };
-        let sources = [
-            ("futo-train", "train.jsonl"),
-            ("futo-dev", "dev.jsonl"),
-            ("futo-test", "test.jsonl"),
-            ("futo-2", "swipe-2/swipe2.jsonl"),
-            ("futo-3", "swipe-3/swipe3.jsonl"),
-            ("futo-4", "swipe-4/swipe4.jsonl"),
-            ("futo-5", "swipe-5/swipe5.jsonl"),
-        ];
-        for (name, file) in sources {
-            let mut writer = export::Writer::create(directory, name)?;
-            load::futo_each(&futo.join(file), &filter, |gesture, session| writer.write(&gesture, session))?;
-            eprintln!("{name}: {} gestures", writer.finish()?);
-        }
-        let mut writer = export::Writer::create(directory, "heliboard-fr")?;
-        for gesture in load::heliboard(&heliboard, "fr", "fr", usize::MAX, &lexicons)? {
-            let group = if gesture.tuning { "tune" } else { "test" };
-            writer.write(&gesture, group)?;
-        }
-        eprintln!("heliboard-fr: {} gestures", writer.finish()?);
-        return Ok(());
-    }
     let mut gestures = load::heliboard(&heliboard, "fr", "fr", usize::MAX, &lexicons)?;
     gestures.extend(load::heliboard(&heliboard, "en-US", "en", ENGLISH_FILES, &lexicons)?);
     if !skip_futo {
@@ -571,4 +610,24 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_owners_gestures_are_only_written_beside_their_traces() {
+        let root = std::env::temp_dir().join(format!("synthboard-export-{}", std::process::id()));
+        let (inside, outside) = (root.join("personal/neural"), root.join("neural"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("personal/traces.tsv"), "").unwrap();
+        let (kept, refused) = (export_owner(&root, &inside), export_owner(&root, &outside));
+        let leaked = std::fs::read_dir(&outside).unwrap().count();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(kept.is_ok() && refused.is_err());
+        assert_eq!(leaked, 0);
+    }
 }

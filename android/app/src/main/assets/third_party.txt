@@ -8,7 +8,7 @@ says so.
 
 == ONNX Runtime and what is linked with it ==
 
-ONNX Runtime, with MLAS 1.31.1
+ONNX Runtime, with MLAS 1.32.0
   Licence: MIT
   Copyright (c) Microsoft Corporation
 
@@ -27,7 +27,7 @@ FlatBuffers 23.5.26
   Licence: Apache-2.0
   From source headers: Copyright 2014 Google Inc. All rights reserved.
 
-ONNX 1.22.0
+ONNX 1.23.2
   Licence: Apache-2.0
   From source headers: Copyright (c) ONNX Project Contributors
 
@@ -40,7 +40,7 @@ utf8_range, inside Protocol Buffers 33.6
   Copyright (c) 2019 Yibo Cai
   Copyright 2022 Google LLC
 
-Eigen, headers 1d8b82b0
+Eigen, headers bc3b3987
   Licence: MPL-2.0, some files under BSD-3-Clause or Minpack
   Source: https://gitlab.com/libeigen/eigen
   Copyright (c) 2011, Intel Corporation. All rights reserved. (the BSD files)
@@ -284,13 +284,18 @@ Kotlin standard library 2.2.10
 Sources and licences of the data a full build packs into its assets, as logged
 in the repository's PROVENANCE.md.
 
-Word lists: HeliBoard word lists, packaged under GPL-3.0, from AOSP LatinIME
-  (English) and a Leipzig-derived list (French)
-Swipe model: trained on swipe.futo.org (MIT) and HeliBoard gesture data
-  (CC BY-SA 4.0), so derived from CC BY-SA 4.0 data
-French verb forms: Lexique 3.83, CC BY-SA 4.0
-Next words and context: aggregate counts from OPUS OpenSubtitles v2018, for
-  which no open licence was found
+Word lists: the Android Open Source Project's LatinIME lists, Apache-2.0,
+  Copyright (c) 2008 The Android Open Source Project. French weights and recent
+  words are changed after counts of the transcripts below
+Swipe model: trained on swipe.futo.org, MIT
+French verb forms: Lexique 3.83, CC BY-SA 4.0, https://www.lexique.org,
+  reduced to forms and their persons
+Next words, context and French weights: counts, with no sentence kept, of
+  YouTube-Commons, CC BY 4.0, by PleIAs and the authors of its videos,
+    https://huggingface.co/datasets/PleIAs/YouTube-Commons
+  Tatoeba, CC BY 2.0 FR, https://tatoeba.org
+  The channels whose videos were counted are listed in `credits.tsv`, which
+  goes with each public release
 Emoji catalogue and search keywords: Unicode emoji-test.txt 18.0 and CLDR
   annotations 49.0.0, Unicode License V3
 

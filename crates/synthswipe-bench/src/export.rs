@@ -13,9 +13,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use synthswipe::{MODEL_KEYS, fold};
-
-use crate::load::Gesture;
+use synthswipe::{Layout, MODEL_KEYS, Sample, fold};
 
 /// One output file.
 pub struct Writer {
@@ -30,19 +28,19 @@ impl Writer {
     }
 
     /// Writes one gesture, or skips it if a key or a length does not fit.
-    pub fn write(&mut self, gesture: &Gesture, session: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
-        let pitch = gesture.layout.pitch();
-        let keys: Vec<u32> = fold(&gesture.word).into_iter().map(u32::from).collect();
+    pub fn write(&mut self, word: &str, layout: &Layout, points: &[Sample], session: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let pitch = layout.pitch();
+        let keys: Vec<u32> = fold(word).into_iter().map(u32::from).collect();
         let centers: Vec<(char, [f32; 2])> = MODEL_KEYS
             .chars()
-            .filter_map(|label| gesture.layout.center(label).map(|center| (label, center)))
+            .filter_map(|label| layout.center(label).map(|center| (label, center)))
             .collect();
-        let all_on_layout = fold(&gesture.word).iter().all(|&key| gesture.layout.center(key).is_some());
+        let all_on_layout = fold(word).iter().all(|&key| layout.center(key).is_some());
         let (Ok(word_len), Ok(key_len), Ok(layout_len), Ok(samples)) = (
-            u8::try_from(gesture.word.len()),
+            u8::try_from(word.len()),
             u8::try_from(keys.len()),
             u8::try_from(centers.len()),
-            u32::try_from(gesture.samples.len()),
+            u32::try_from(points.len()),
         ) else {
             return Ok(());
         };
@@ -55,7 +53,7 @@ impl Writer {
         let hash = hasher.finish().to_le_bytes();
         out.write_all(hash.get(..size_of::<u32>()).unwrap_or_default())?;
         out.write_all(&[word_len])?;
-        out.write_all(gesture.word.as_bytes())?;
+        out.write_all(word.as_bytes())?;
         out.write_all(&[key_len])?;
         for key in keys {
             out.write_all(&key.to_le_bytes())?;
@@ -67,7 +65,7 @@ impl Writer {
             out.write_all(&(y / pitch).to_le_bytes())?;
         }
         out.write_all(&samples.to_le_bytes())?;
-        for sample in &gesture.samples {
+        for sample in points {
             out.write_all(&(sample.x / pitch).to_le_bytes())?;
             out.write_all(&(sample.y / pitch).to_le_bytes())?;
             out.write_all(&(sample.t_ms as f32).to_le_bytes())?;

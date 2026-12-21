@@ -53,9 +53,10 @@ const MARGIN: f32 = 12.0;
 const TABLE_BITS: u32 = (2 * BEAM * CLASSES).next_power_of_two().trailing_zeros();
 /// Words of the search and of the geometry that compete in the blend.
 pub const POOL: usize = 32;
-/// Weight of the network against the geometric score. Tuned on the odd rows of the
-/// held-out sets of the 2026-11-01 spike, one value for every set.
-pub const NETWORK_WEIGHT: f32 = 0.5;
+/// Weight of the network against the geometric score. Best of 0.125 to 4 on 508 of the owner's
+/// replayed gestures, sentence included (2026-12-21): 422 right, against 423 at 0.125
+/// and 417 at 0.5.
+pub const NETWORK_WEIGHT: f32 = 0.25;
 /// Weight of a word's frequency in what the network says of it. Same tuning.
 pub const FREQUENCY_WEIGHT: f32 = 0.02;
 
@@ -64,10 +65,6 @@ pub const FREQUENCY_WEIGHT: f32 = 0.02;
 const LEAN_REFINE: u16 = 64;
 const LEAN_RERANK: u16 = 32;
 const LEAN_COARSE_POINTS: u16 = 8;
-/// The network's scale drowns the sentence, so context counts this much more beside
-/// it. Best of 0.5 to 16 on the owner's 195 replayed gestures: 142 right, against 139
-/// at 1 and 139 at 4 (2026-11-01).
-const LEAN_CONTEXT_BOOST: f32 = 2.0;
 
 /// What a model file starts with.
 pub const MODEL_MAGIC: &[u8; 8] = b"SYNEURO1";
@@ -113,7 +110,6 @@ pub fn lean(params: &Params) -> Params {
         refine: LEAN_REFINE,
         rerank: LEAN_RERANK,
         coarse_points: LEAN_COARSE_POINTS,
-        context_weight: params.context_weight * LEAN_CONTEXT_BOOST,
         ..*params
     }
 }
@@ -939,7 +935,7 @@ mod tests {
         let lean = lean(&params);
         assert_eq!((lean.refine, lean.rerank, lean.coarse_points), (LEAN_REFINE, LEAN_RERANK, LEAN_COARSE_POINTS));
         assert_eq!(lean.lambda, params.lambda);
-        assert_eq!(lean.context_weight, params.context_weight * LEAN_CONTEXT_BOOST);
+        assert_eq!(lean.context_weight, params.context_weight);
     }
 
     #[test]

@@ -196,7 +196,7 @@ open class SettingsActivity : Activity() {
             list.addView(tryOut())
             toggle(R.string.record_traces, Settings.TRACES)
             toggle(R.string.screenshots, Settings.SCREENSHOTS, false)
-            toggle(R.string.neural, Settings.NEURAL, false)
+            toggle(R.string.neural, Settings.NEURAL)
             val traces = TraceProvider.file(this)
             if (traces.length() >= TraceProvider.MAX_BYTES) {
                 list.addView(TextView(this).apply { setText(R.string.traces_full) })
