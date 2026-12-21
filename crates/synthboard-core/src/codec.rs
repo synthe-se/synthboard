@@ -295,7 +295,7 @@ mod tests {
         round_trip(&Event::Hidden);
         round_trip(&Event::Move { pointer: -3, x: 1.5, y: 2.5, t: u64::MAX });
         let field = Field { input_type: 1, ime_options: 2 };
-        round_trip(&Event::Shown { field, before: "été".to_owned(), after: String::new(), cursor: 3 });
+        round_trip(&Event::Shown { field, before: "été".to_owned(), after: String::new(), start: 3, end: 3 });
         round_trip(&Step {
             commands: vec![
                 Command::Announce { text: "é".to_owned(), icon: Icon::Enter },

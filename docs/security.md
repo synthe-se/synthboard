@@ -31,6 +31,7 @@ Out of scope: a compromised operating system, and a person watching the screen.
 | Learned words | `memory.sealed` | Sealed in Rust to a device public key. In the clear only inside Rust, only while the keyboard shows | Manual export by the owner |
 | Recent emoji | App preferences | Android file encryption only: they are not typed text | Never |
 | Traces | `traces.sealed`, append only: gestures, what became of them, and a word with the word the next one replaced it by | Sealed in Rust before reaching Android. The phone cannot reopen them. Switched off, the engine seals nothing and runs no second reading | A tap in settings, to Tailscale only |
+| The owner's swipe model | `neural.bin` in the owner's own build, refined on their traces | It may recall frequent words. `neural-train --private` only writes it on the encrypted volume, and `tools/check-release.sh public` accepts only the model trained on public gestures | Never published |
 | Personal data on the Mac | Encrypted volume | Passphrase known only to the owner, closed when not in use | Never |
 
 The keyboard declares no permission and contains no network code. `tools/check-release.sh` checks the permissions and looks for socket code; `deny.toml` keeps known network crates out.
@@ -39,7 +40,7 @@ The keyboard declares no permission and contains no network code. `tools/check-r
 
 - **Traces:** HPKE base mode, RFC 9180: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305. Info is `synthboard trace v2`. AAD is the header: a version byte and a 4-byte key id. Plaintext is padded to multiples of 128 bytes, to hide word lengths. Records have no sender authentication, so a forged record is possible for anyone with the public key: they are data to analyse, never instructions.
 - **Older records:** the earlier format stays readable by the owner's tools, behind the `legacy` feature. The phone's library has no such code.
-- **Memory:** the same HPKE records, sealed to a key pair of this phone. Saving needs only the public key, so a session opened on an unlocked phone can save after it locks, and nothing waits in RAM. A session opened on a locked phone has no memory and saves nothing. The secret key is stored under AES-256-GCM with a Keystore key that needs an unlocked phone, with the format as AAD. Kotlin only ever holds sealed bytes, and the secret key in an array it wipes, except in an export the owner asks for. A file that no longer opens is set aside and memory starts afresh, since leaving it would stop all saving.
+- **Memory:** the same HPKE records, sealed to a key pair of this phone. Saving needs only the public key, so a session opened on an unlocked phone can save after it locks, and nothing waits in RAM. A session opened on a locked phone has no memory and saves nothing. The secret key is stored under AES-256-GCM with a Keystore key that needs an unlocked phone, with the format as AAD. Kotlin only ever holds sealed bytes, and the secret key in an array it wipes, except in an export the owner asks for. A file that no longer opens, or a secret key whose Keystore key is gone, is set aside and memory starts afresh, since leaving it would stop all saving. A locked phone only waits.
 - **Signing:** RSA-4096, on the encrypted volume, with a proof of rotation from the old debug key, which can no longer update the app.
 
 ## Keys

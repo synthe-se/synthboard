@@ -10,8 +10,8 @@ repository.workspace = true
 [dependencies]
 synthswipe = { path = "../synthswipe" }
 synthboard-seal = { path = "../synthboard-seal" }
-unicode-segmentation = "1.13.3"
-zeroize = "1.9.1"
+unicode-segmentation = "1.14.0"
+zeroize = "1.9.2"
 
 [lints]
 workspace = true

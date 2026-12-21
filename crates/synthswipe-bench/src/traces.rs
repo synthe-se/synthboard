@@ -297,34 +297,43 @@ pub fn blocks(text: &str) -> Vec<Vec<&str>> {
 /// and how many gestures were new.
 #[must_use]
 pub fn merge(archive: &str, received: &[String]) -> (String, usize) {
-    let mut kept: Vec<Vec<&str>> = blocks(archive);
+    let mut kept: Vec<Vec<&str>> = Vec::new();
     let mut position: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for (index, block) in kept.iter().enumerate() {
-        if let Some(head) = block.first().filter(|head| head.starts_with("G\t")) {
-            position.insert(head, index);
-        }
-    }
     let mut added = 0;
-    for block in received.iter().flat_map(|text| blocks(text)) {
-        let Some(&head) = block.first() else {
-            continue;
-        };
-        if !head.starts_with("G\t") {
-            if kept.last() != Some(&block) {
+    // The archive takes the same way in, so that it holds nothing twice either.
+    for (is_new, text) in std::iter::once((false, archive)).chain(received.iter().map(|text| (true, text.as_str()))) {
+        // Lines between gestures mean something only to the gesture after them, so they
+        // enter with it, or each reading of a known session would add its own again.
+        let mut waiting: Vec<Vec<&str>> = Vec::new();
+        for mut block in blocks(text) {
+            // The corrections of a gesture that cannot enter belong to no other.
+            let Some(&head) = block.first().filter(|head| is_sound(head)) else {
+                continue;
+            };
+            block.retain(|line| is_sound(line));
+            if !head.starts_with("G\t") {
+                waiting.push(block);
+            } else if let Some(&index) = position.get(head) {
+                if let Some(known) = kept.get_mut(index).filter(|known| block.len() > known.len()) {
+                    *known = block;
+                }
+                waiting.clear();
+            } else {
+                if !kept.ends_with(&waiting) {
+                    kept.append(&mut waiting);
+                }
+                waiting.clear();
+                position.insert(head, kept.len());
                 kept.push(block);
+                added += usize::from(is_new);
             }
-        } else if let Some(&index) = position.get(head) {
-            if let Some(known) = kept.get_mut(index).filter(|known| block.len() > known.len()) {
-                *known = block;
-            }
-        } else {
-            position.insert(head, kept.len());
-            kept.push(block);
-            added += 1;
+        }
+        if !kept.ends_with(&waiting) {
+            kept.append(&mut waiting);
         }
     }
     let mut merged = String::new();
-    for line in kept.iter().flatten().filter(|line| is_sound(line)) {
+    for line in kept.iter().flatten() {
         merged.push_str(line);
         merged.push('\n');
     }
@@ -335,6 +344,19 @@ pub fn merge(archive: &str, received: &[String]) -> (String, usize) {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receiving_the_same_traces_twice_changes_nothing() {
+        let keys = "K\ta:0:0:10:10 b:10:0:10:10";
+        let trace = format!("S\t1\n{keys}\nG\tou\tou\t0,0,0 9,9,9\nS\t2\n{keys}\nF\toù\tou\nG\tou\tou\t1,1,0 9,9,9\nS\t3\n");
+        let (once, added) = merge("", std::slice::from_ref(&trace));
+        assert_eq!((once.as_str(), added), (trace.as_str(), 2));
+        assert_eq!(merge(&once, std::slice::from_ref(&trace)), (once.clone(), 0));
+        let longer = format!("{trace}{keys}\nG\tici\tici\t2,2,0 9,9,9\n");
+        assert_eq!(merge(&once, &[longer]).1, 1);
+        let truths: Vec<_> = parse(&once).into_iter().map(|gesture| gesture.truth).collect();
+        assert_eq!(truths, [Some("où".to_owned()), Some("ou".to_owned())]);
+    }
 
     #[test]
     fn a_correction_with_the_cursor_reaches_the_gesture_it_names() {

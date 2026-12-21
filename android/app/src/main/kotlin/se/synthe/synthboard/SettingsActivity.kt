@@ -22,6 +22,7 @@ import android.widget.TextView
 import android.widget.Toast
 import se.synthe.synthboard.core.Event
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 
 /** Keys shared by the settings screen and the keyboard. */
@@ -55,6 +56,17 @@ object Settings {
 
     /** Where a file is written first, so that a cut leaves the old one whole. */
     fun temporary(name: String) = "$name.tmp"
+
+    /** Replaces a personal file whole, or fails and leaves the old one. */
+    fun writeFile(context: Context, name: String, bytes: ByteArray) {
+        val written = File(context.filesDir, temporary(name))
+        FileOutputStream(written).use { out ->
+            out.write(bytes)
+            // Without this a power cut can keep the rename and lose the bytes.
+            out.fd.sync()
+        }
+        check(written.renameTo(File(context.filesDir, name)))
+    }
 
     /** Every file holding something the keyboard learned or recorded, half-written ones too. */
     fun personalFiles(context: Context): List<File> =
@@ -184,7 +196,7 @@ open class SettingsActivity : Activity() {
             list.addView(tryOut())
             toggle(R.string.record_traces, Settings.TRACES)
             toggle(R.string.screenshots, Settings.SCREENSHOTS, false)
-            toggle(R.string.neural, Settings.NEURAL, false)
+            toggle(R.string.neural, Settings.NEURAL)
             val traces = TraceProvider.file(this)
             if (traces.length() >= TraceProvider.MAX_BYTES) {
                 list.addView(TextView(this).apply { setText(R.string.traces_full) })
@@ -236,35 +248,36 @@ open class SettingsActivity : Activity() {
         super.onActivityResult(request, result, data)
         val target: Uri = data?.data ?: return
         if (result != RESULT_OK) return
-        if (request == IMPORT) {
-            guarded { importWords(target) }
-            return
+        when (request) {
+            IMPORT -> onFile(R.string.import_done, R.string.import_failed) { importWords(target) }
+            EXPORT -> onFile(R.string.export_done, R.string.export_failed) { exportWords(target) }
         }
-        if (request != EXPORT) return
-        guarded {
-            val memory = File(filesDir, Settings.MEMORY_FILE)
-            val key = File(filesDir, Settings.MEMORY_SECRET_FILE)
-            if (!memory.exists() || !key.exists()) return@guarded
-            val plain = Core.keyboard.openMemory(memory.readBytes(), Vault.ofDevice().open(key.readBytes()))
-            contentResolver.openOutputStream(target)?.use { it.write(plain) }
-            plain.fill(0)
-        }
+    }
+
+    /** Works on the I/O thread, after any save already queued, then says how it went. */
+    private fun onFile(done: Int, failed: Int, work: () -> Unit) = Core.onIo {
+        val message = if (runCatching(work).isSuccess) done else failed
+        runOnUiThread { list.addView(TextView(this).apply { setText(message) }) }
+    }
+
+    /** An export that fails must say so: Erase may come next. */
+    private fun exportWords(target: Uri) {
+        val sealed = File(filesDir, Settings.MEMORY_FILE).readBytes()
+        val plain = Core.keyboard.openMemory(sealed, Vault.ofDevice().open(File(filesDir, Settings.MEMORY_SECRET_FILE).readBytes()))
+        check(plain.isNotEmpty())
+        // "wt" cuts a longer file that was there, where plain "w" may keep its end.
+        checkNotNull(contentResolver.openOutputStream(target, "wt")).use { it.write(plain) }
+        plain.fill(0)
     }
 
     /** Replaces memory with exported words. The keyboard must have opened once, for its keys. */
     private fun importWords(source: Uri) {
-        val public = File(filesDir, Settings.MEMORY_PUBLIC_FILE)
-        val text = contentResolver.openInputStream(source)?.use { it.readBytes() } ?: return
-        val sealed = if (public.exists()) Core.keyboard.importMemory(text, public.readBytes()) else ByteArray(0)
+        val public = File(filesDir, Settings.MEMORY_PUBLIC_FILE).readBytes()
+        val text = checkNotNull(contentResolver.openInputStream(source)).use { it.readBytes() }
+        val sealed = Core.keyboard.importMemory(text, public)
         text.fill(0)
-        if (sealed.isEmpty()) {
-            list.addView(TextView(this).apply { setText(R.string.import_failed) })
-            return
-        }
-        val temporary = File(filesDir, Settings.MEMORY_FILE + ".tmp")
-        temporary.writeBytes(sealed)
-        temporary.renameTo(File(filesDir, Settings.MEMORY_FILE))
-        list.addView(TextView(this).apply { setText(R.string.import_done) })
+        check(sealed.isNotEmpty())
+        Settings.writeFile(this, Settings.MEMORY_FILE, sealed)
     }
 
     private fun toggle(label: Int, key: String, default: Boolean = true) {

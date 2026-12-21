@@ -3,7 +3,7 @@
 
 use crate::data::{layout_of, samples_of};
 use crate::{Inputs, eval_sets, shared, FULL_EVAL};
-use synthswipe::{Candidate, FREQUENCY_WEIGHT, Mix, NETWORK_WEIGHT, POOL, Params, decode_in_context, floor_of};
+use synthswipe::{Candidate, FREQUENCY_WEIGHT, Mix, NETWORK_WEIGHT, POOL, Params, decode_in_context, floor_of, lean};
 
 /// (network, frequency) weights tried on the odd rows. The shipped pair came from this table.
 const WEIGHTS: [(f32, f32); 15] = [
@@ -39,7 +39,7 @@ pub fn prod(i: &Inputs, model: &str) {
     let file = std::fs::read(model).expect("the model file reads");
     let net = synthswipe_onnx::load(&file).expect("the model loads");
     let sh = shared(i);
-    let params = Params::default();
+    let params = lean(&Params::default());
     let lexicon = &sh.lexicon;
     for e in eval_sets(i, FULL_EVAL) {
         let rows: Vec<Row> = e.records.iter().filter_map(|r| {

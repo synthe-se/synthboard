@@ -30,7 +30,7 @@ I wanted to stop using Gboard, and nothing else swiped well enough to replace it
 
 No permissions. No network code. No telemetry, analytics or cloud. It never reads the clipboard, and it never reads or learns from password fields.
 
-What it learns is encrypted on the phone with a key that needs the phone unlocked, and it leaves memory when the keyboard closes. The release is checked for these promises before it is signed: [`tools/check-release.sh`](tools/check-release.sh) fails if one of them breaks. The threat model, with its known limits, is in [`docs/security.md`](docs/security.md).
+What it learns is encrypted on the phone with a key that needs the phone unlocked, and it leaves memory when the keyboard closes. The signed release is checked for these promises before it is installed: [`tools/check-release.sh`](tools/check-release.sh) fails if one of them breaks. The threat model, with its known limits, is in [`docs/security.md`](docs/security.md).
 
 ## Under the hood
 

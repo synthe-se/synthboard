@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 onnx = ["dep:synthswipe-onnx"]
 
 [dependencies]
-zeroize = "1.9.1"
+zeroize = "1.9.2"
 synthboard-core = { path = "../synthboard-core" }
 synthboard-seal = { path = "../synthboard-seal" }
 synthswipe = { path = "../synthswipe" }

@@ -26,8 +26,7 @@ impl NextWords {
     pub fn after(&self, previous: &str) -> Vec<String> {
         self.next
             .get(previous)
-            .map(|list| list.iter().map(ToString::to_string).collect())
-            .unwrap_or_default()
+            .map_or_default(|list| list.iter().map(ToString::to_string).collect())
     }
 }
 

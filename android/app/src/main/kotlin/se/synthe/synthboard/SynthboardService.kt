@@ -25,7 +25,7 @@ import se.synthe.synthboard.core.Haptic
 import se.synthe.synthboard.core.Icon
 import se.synthe.synthboard.core.KEY_BYTES
 import java.io.File
-import java.io.FileOutputStream
+import java.security.GeneralSecurityException
 
 /**
  * Forwards Android events to the Rust core and applies its commands. The core
@@ -47,6 +47,9 @@ class SynthboardService : InputMethodService() {
     private var haptics = true
 
     private var readable = false
+
+    /** The field's selection, hidden or not: `EditorInfo` only knows it from when input began. */
+    private var selection = 0 to 0
 
     private fun preferences(): SharedPreferences = getSharedPreferences(Settings.FILE, MODE_PRIVATE)
 
@@ -102,11 +105,22 @@ class SynthboardService : InputMethodService() {
     /** The secret key of memory, made with its public half on first use. */
     private fun memorySecret(): ByteArray {
         val sealed = personalFile(Settings.MEMORY_SECRET_FILE)
-        if (sealed.exists()) return vault.open(sealed.readBytes())
+        if (sealed.exists()) {
+            try {
+                return vault.open(sealed.readBytes())
+            } catch (lost: GeneralSecurityException) {
+                if (!Vault.isLost(lost)) throw lost
+                // Nothing will ever open these again, and left in place they would stop all
+                // learning, silently.
+                val memory = personalFile(Settings.MEMORY_FILE)
+                if (memory.exists()) check(memory.renameTo(personalFile(Settings.DAMAGED_MEMORY_FILE)))
+                Vault.forget()
+            }
+        }
         val keys = keyboard.newMemoryKeys()
         val secret = keys.copyOfRange(0, KEY_BYTES)
-        writeFile(personalFile(Settings.MEMORY_PUBLIC_FILE), keys.copyOfRange(KEY_BYTES, keys.size))
-        writeFile(sealed, vault.seal(secret))
+        Settings.writeFile(this, Settings.MEMORY_PUBLIC_FILE, keys.copyOfRange(KEY_BYTES, keys.size))
+        Settings.writeFile(this, Settings.MEMORY_SECRET_FILE, vault.seal(secret))
         keys.fill(0)
         return secret
     }
@@ -160,26 +174,16 @@ class SynthboardService : InputMethodService() {
         send(Event.HeightScale(saved.getInt(Settings.HEIGHT, Settings.FULL_HEIGHT) / Settings.FULL_HEIGHT.toFloat()))
         send(Event.Alphabet(saved.getBoolean(Settings.QWERTY, false)))
         send(Event.Screenshots(saved.getBoolean(Settings.SCREENSHOTS, false)))
-        send(Event.Neural(saved.getBoolean(Settings.NEURAL, false)))
+        send(Event.Neural(saved.getBoolean(Settings.NEURAL, true)))
         send(Event.AutoCorrect(saved.getBoolean(Settings.AUTOCORRECT, true)))
         send(Event.Traces(saved.getBoolean(Settings.TRACES, true)))
-    }
-
-    private fun writeFile(target: File, bytes: ByteArray) {
-        val temporary = File(filesDir, Settings.temporary(target.name))
-        FileOutputStream(temporary).use { out ->
-            out.write(bytes)
-            // Without this a power cut can keep the rename and lose the bytes.
-            out.fd.sync()
-        }
-        check(temporary.renameTo(target))
     }
 
     /** Rust seals to a public key, so this works on a locked phone. */
     private fun saveMemory() {
         Core.onIo {
             val sealed = keyboard.sealMemory()
-            if (sealed.isNotEmpty()) writeFile(personalFile(Settings.MEMORY_FILE), sealed)
+            if (sealed.isNotEmpty()) Settings.writeFile(this, Settings.MEMORY_FILE, sealed)
         }
     }
 
@@ -237,6 +241,7 @@ class SynthboardService : InputMethodService() {
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         readable = false
+        selection = attribute.initialSelStart.coerceAtLeast(0) to attribute.initialSelEnd.coerceAtLeast(0)
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
@@ -247,7 +252,7 @@ class SynthboardService : InputMethodService() {
             readable = keyboard.mayRead(field)
             val before = if (readable) textBeforeCursor() else ""
             val after = if (readable) textAfterCursor() else ""
-            send(Event.Shown(field, before, after, info.initialSelEnd.coerceAtLeast(0).toUInt()))
+            send(Event.Shown(field, before, after, selection.first.toUInt(), selection.second.toUInt()))
             send(Event.Session((System.currentTimeMillis() / MILLIS_PER_SECOND).toULong()))
             loadMemory()
         }
@@ -268,7 +273,8 @@ class SynthboardService : InputMethodService() {
 
     override fun onUpdateSelection(oldStart: Int, oldEnd: Int, newStart: Int, newEnd: Int, composeStart: Int, composeEnd: Int) {
         super.onUpdateSelection(oldStart, oldEnd, newStart, newEnd, composeStart, composeEnd)
-        send(Event.Selection(newStart.coerceAtLeast(0).toUInt(), newEnd.coerceAtLeast(0).toUInt()))
+        selection = newStart.coerceAtLeast(0) to newEnd.coerceAtLeast(0)
+        send(Event.Selection(selection.first.toUInt(), selection.second.toUInt()))
     }
 
     private fun textBeforeCursor(): String =

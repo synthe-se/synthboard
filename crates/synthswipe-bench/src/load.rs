@@ -66,7 +66,7 @@ const UNSPOKEN_RATIO: f32 = 0.6;
 pub struct Units {
     /// Measure in key sizes, so that a tall key does not inflate vertical error.
     pub key_units: bool,
-    /// Moves every sample upward by this fraction of a key height.
+    /// Moves every sample downward by this fraction of a key height.
     pub offset: f32,
 }
 

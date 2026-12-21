@@ -1,5 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
+use crate::context::WEIGHT_PER_NAT;
+use crate::spelling::Spelling;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
@@ -85,12 +87,30 @@ pub struct Lexicon {
     words: usize,
     nodes: Vec<Node>,
     alphabet: Vec<char>,
+    unlisted: Option<Unlisted>,
 }
+
+/// What a word list says of the words it lacks.
+#[derive(Debug, Clone)]
+struct Unlisted {
+    spelling: Spelling,
+    /// The log of the uses of all listed words, on the scale of their weights.
+    uses: f32,
+}
+
+/// The share of the words people type that no list holds: names, slang, code. An
+/// estimate, not a count: the traces hold gestures, and no tapped word.
+const UNLISTED_SHARE: f32 = 0.02;
 
 /// The key letters of a word, doubles kept: lowercase, no accents, ligatures
 /// expanded, no apostrophes or hyphens.
 pub(crate) fn raw_keys(word: &str) -> Vec<char> {
     keys_of(word, false)
+}
+
+/// Every key of a word as it is spelled, doubles and apostrophes kept.
+pub(crate) fn spelled_keys(word: &str) -> Vec<char> {
+    keys_of(word, true)
 }
 
 /// The keys of a word for someone who swipes through the apostrophe key, which
@@ -146,18 +166,37 @@ impl Lexicon {
     /// repeated word keeps its highest weight, and words with no key are skipped.
     #[must_use]
     pub fn new<'w>(words: impl IntoIterator<Item = (&'w str, f32)>) -> Self {
-        Self::with_languages(words.into_iter().map(|(word, weight)| (word, weight, 0)))
+        Self::build(words.into_iter().map(|(word, weight)| (word, weight, 0)))
     }
 
     /// Builds a lexicon from `(word, weight, languages)` triples. A word
     /// repeated across languages keeps its best weight and all its languages.
+    /// Such a list also knows how much a string looks like a word it lacks.
     #[must_use]
     pub fn with_languages<'w>(words: impl IntoIterator<Item = (&'w str, f32, u8)>) -> Self {
+        let mut lexicon = Self::build(words);
+        let entries = || (0..lexicon.weights.len()).filter_map(|index| lexicon.entry(index));
+        let spelling = Spelling::learn(entries().map(|entry| raw_keys(entry.surface)));
+        let uses: f64 = entries().map(|entry| f64::from(entry.weight / WEIGHT_PER_NAT).exp()).sum();
+        lexicon.unlisted = Some(Unlisted { spelling, uses: uses.max(1.0).ln() as f32 * WEIGHT_PER_NAT });
+        lexicon
+    }
+
+    /// The weight `word` would have if it were listed, from its letters alone. `None`
+    /// for a list without languages, which is too small to tell.
+    pub(crate) fn unlisted_weight(&self, word: &str) -> Option<f32> {
+        let unlisted = self.unlisted.as_ref()?;
+        let nats = UNLISTED_SHARE.ln() + unlisted.spelling.likelihood(raw_keys(word));
+        Some(unlisted.uses + nats * WEIGHT_PER_NAT)
+    }
+
+    fn build<'w>(words: impl IntoIterator<Item = (&'w str, f32, u8)>) -> Self {
         // Word lists hold both `Paris` the city and `paris` the bets: the form
         // used far more often is the one the word is written with.
         let mut merged: HashMap<String, Merged> = HashMap::new();
         for (word, weight, languages) in words {
-            merged.entry(word.to_lowercase()).or_default().add(word, weight, languages);
+            let word = word.replace('’', "'");
+            merged.entry(word.to_lowercase()).or_default().add(&word, weight, languages);
         }
         let mut folded: Vec<(Vec<char>, String, f32, u8)> = merged
             .into_iter()
@@ -200,6 +239,7 @@ impl Lexicon {
             words,
             nodes: Vec::new(),
             alphabet: Vec::new(),
+            unlisted: None,
         };
         for (keys, surface, weight, languages) in folded {
             lexicon.surfaces.push_str(&surface);
@@ -322,17 +362,18 @@ impl Lexicon {
         (start..start + usize::from(node.entries_len)).filter_map(|index| self.entry(index))
     }
 
-    /// Visits the words the taps may spell, with their spatial cost and how
-    /// many letters they continue past the last tap. `cost(letter, tap)` is
-    /// `None` when that tap cannot mean that letter. A repeated tap may stay on
-    /// a letter, since doubles are collapsed in the trie. `budget` bounds the
-    /// nodes visited, so a short prefix cannot walk the whole lexicon.
+    /// Visits the words the taps may spell, with their cost and how many letters
+    /// they continue past the last tap. `cost(letter, tap)` is `None` when that tap
+    /// cannot mean that letter. A repeated tap may stay on a letter, since doubles
+    /// are collapsed in the trie. A word may be visited more than once.
+    ///
+    /// Words the taps spell whole come first, then slips or completions, so that
+    /// when `limits.budget` runs out on a short prefix only the least likely are lost.
     pub(crate) fn along_taps<'a>(
         &'a self,
         cost: impl Fn(u16, usize) -> Option<f32>,
         taps: usize,
-        max_cost: f32,
-        budget: usize,
+        limits: &WalkLimits,
         mut visit: impl FnMut(Entry<'a>, f32, u8),
     ) {
         /// Letters a completion may add: longer ones are rarely the word meant,
@@ -345,37 +386,86 @@ impl Lexicon {
             return;
         }
         let mut stack = vec![TapStep { node: root, next_tap: 0, spent: 0.0, extra: 0 }];
-        let mut visited = 0;
-        while let Some(step) = stack.pop() {
-            visited += 1;
-            if visited > budget {
+        let mut slipped: Vec<TapStep<'a>> = Vec::new();
+        let mut ends: VecDeque<TapStep<'a>> = VecDeque::new();
+        let mut budget = limits.budget;
+        loop {
+            let (step, clean) = match (stack.pop(), slipped.pop()) {
+                (Some(step), back) => {
+                    slipped.extend(back);
+                    (step, true)
+                }
+                (None, Some(step)) => (step, false),
+                (None, None) => break,
+            };
+            if budget == 0 {
                 return;
             }
+            budget -= 1;
             if step.next_tap >= taps {
-                self.entries_of(step.node)
-                    .for_each(|entry| visit(entry, step.spent, step.extra));
-                if step.extra < MAX_EXTRA {
-                    stack.extend(self.children(step.node).map(|node| TapStep {
-                        node,
-                        extra: step.extra + 1,
-                        ..step
-                    }));
+                self.entries_of(step.node).for_each(|entry| visit(entry, step.spent, 0));
+                if limits.slip.is_none() {
+                    ends.push_back(step);
                 }
+            }
+            if let Some(slip) = limits.slip.filter(|slip| clean && step.spent + slip <= limits.max_cost) {
+                self.slips(step, taps, slip, &cost, |slid| slipped.push(slid));
+            }
+            if step.next_tap >= taps {
                 continue;
             }
-            if step.next_tap > 0
-                && let Some(extra_cost) = cost(step.node.letter, step.next_tap) {
-                    let spent = step.spent + extra_cost;
-                    if spent <= max_cost {
-                        stack.push(TapStep { next_tap: step.next_tap + 1, spent, ..step });
-                    }
+            let ahead = if clean { &mut stack } else { &mut slipped };
+            let stays = (step.next_tap > 0).then_some(step.node);
+            for node in stays.into_iter().chain(self.children(step.node)) {
+                if let Some(spent) = cost(node.letter, step.next_tap).map(|more| step.spent + more).filter(|spent| *spent <= limits.max_cost) {
+                    ahead.push(TapStep { node, next_tap: step.next_tap + 1, spent, extra: 0 });
                 }
+            }
+        }
+        while let Some(step) = ends.pop_front() {
             for node in self.children(step.node) {
-                if let Some(extra_cost) = cost(node.letter, step.next_tap) {
-                    let spent = step.spent + extra_cost;
-                    if spent <= max_cost {
-                        stack.push(TapStep { node, next_tap: step.next_tap + 1, spent, extra: 0 });
-                    }
+                if budget == 0 {
+                    return;
+                }
+                budget -= 1;
+                let longer = TapStep { node, extra: step.extra + 1, ..step };
+                self.entries_of(node).for_each(|entry| visit(entry, longer.spent, longer.extra));
+                if longer.extra < MAX_EXTRA {
+                    ends.push_back(longer);
+                }
+            }
+        }
+    }
+
+    /// The ways to go on from `step` if the next letter was mistyped: one missing,
+    /// one too many, two swapped, or one tapped nowhere near its key. The first
+    /// letter is only ever swapped: people get it right, and freeing it opens the whole trie.
+    fn slips<'a>(
+        &'a self,
+        step: TapStep<'a>,
+        taps: usize,
+        slip: f32,
+        cost: impl Fn(u16, usize) -> Option<f32>,
+        mut push: impl FnMut(TapStep<'a>),
+    ) {
+        let spent = step.spent + slip;
+        let left = taps.saturating_sub(step.next_tap);
+        if step.next_tap > 0 && left > 0 {
+            push(TapStep { next_tap: step.next_tap + 1, spent, ..step });
+        }
+        for node in self.children(step.node) {
+            if step.next_tap > 0 {
+                push(TapStep { node, spent, ..step });
+                if left > 0 {
+                    push(TapStep { node, next_tap: step.next_tap + 1, spent, ..step });
+                }
+            }
+            let Some(late) = cost(node.letter, step.next_tap + 1).filter(|_| left > 1) else {
+                continue;
+            };
+            for second in self.children(node) {
+                if let Some(early) = cost(second.letter, step.next_tap) {
+                    push(TapStep { node: second, next_tap: step.next_tap + 2, spent: spent + late + early, extra: 0 });
                 }
             }
         }
@@ -415,6 +505,18 @@ impl Lexicon {
             }
         }
     }
+}
+
+/// What bounds a walk along taps.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WalkLimits {
+    /// The total cost beyond which a word is not visited.
+    pub max_cost: f32,
+    /// Trie nodes the walk may visit, so a short prefix cannot walk the whole lexicon.
+    pub budget: usize,
+    /// The cost of one mistyped letter. With it the walk seeks whole words, one
+    /// slip allowed; without it, words the taps begin.
+    pub slip: Option<f32>,
 }
 
 /// One step of the walk along taps.
@@ -495,6 +597,14 @@ fn build_trie(lexicon: &Lexicon) -> Vec<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unlisted_word_weighs_its_share_of_all_uses_times_its_letters() {
+        let lexicon = Lexicon::with_languages([("ab", 160.0, 1)]);
+        let nats = UNLISTED_SHARE.ln() + 3.0 * 0.796_296_f32.ln();
+        assert!(lexicon.unlisted_weight("ab").is_some_and(|weight| (weight - 160.0 - nats * WEIGHT_PER_NAT).abs() < 0.01));
+        assert_eq!(Lexicon::new([("ab", 160.0)]).unlisted_weight("ab"), None);
+    }
 
     #[test]
     fn folding_matches_what_the_finger_crosses() {
@@ -606,7 +716,8 @@ mod tests {
         let letter = |id: u16| lexicon.alphabet().get(usize::from(id)).copied().unwrap_or('?');
         let cost = |id: u16, tap: usize| allowed(letter(id), tap).then_some(1.0);
         let mut found = Vec::new();
-        lexicon.along_taps(cost, taps, 100.0, budget, |entry, spent, extra| found.push((entry.surface.to_owned(), spent, extra)));
+        let limits = WalkLimits { max_cost: 100.0, budget, slip: None };
+        lexicon.along_taps(cost, taps, &limits, |entry, spent, extra| found.push((entry.surface.to_owned(), spent, extra)));
         found
     }
 
@@ -630,6 +741,41 @@ mod tests {
         let lexicon = Lexicon::new([("a", 1.0), ("b", 1.0)]);
         let allowed = |letter: char, tap: usize| letter == 'a' || (letter == 'b' && tap == 1);
         assert!(walked(&lexicon, 2, 1000, allowed).iter().all(|(word, ..)| word != "b"));
+    }
+
+    #[test]
+    fn a_short_budget_loses_completions_before_whole_words() {
+        let lexicon = Lexicon::new([("ab", 1.0), ("abcdef", 1.0), ("acb", 1.0), ("c", 1.0)]);
+        let first = |letter: char, tap: usize| tap == 0 && (letter == 'a' || letter == 'c');
+        assert_eq!(walked(&lexicon, 1, 3, first), [("c".to_owned(), 1.0, 0)]);
+    }
+
+    #[test]
+    fn a_slip_finds_a_missing_an_extra_a_swapped_and_a_distant_letter() {
+        let lexicon = Lexicon::new([("abcd", 1.0)]);
+        let found = |typed: &str| {
+            let typed: Vec<char> = typed.chars().collect();
+            let cost = |id: u16, tap: usize| (lexicon.alphabet().get(usize::from(id)) == typed.get(tap)).then_some(0.0);
+            let mut costs = Vec::new();
+            let limits = WalkLimits { max_cost: 1.5, budget: 1000, slip: Some(1.0) };
+            lexicon.along_taps(cost, typed.len(), &limits, |_, spent, extra| costs.push((spent, extra)));
+            costs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            costs.first().copied()
+        };
+        assert_eq!(found("abcd"), Some((0.0, 0)));
+        for typed in ["acd", "abc", "abzcd", "abdc", "bacd", "abzd"] {
+            assert_eq!(found(typed), Some((1.0, 0)), "{typed}");
+        }
+        for typed in ["bcd", "zbcd", "azzd", "ad"] {
+            assert_eq!(found(typed), None, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_curly_apostrophe_in_a_list_is_a_plain_one() {
+        let lexicon = Lexicon::new([("c’est", 150.0), ("c'est", 100.0)]);
+        assert_eq!(lexicon.len(), 1);
+        assert!(lexicon.contains("c’est") && lexicon.contains("c'est"));
     }
 
     #[test]

@@ -70,14 +70,16 @@ bin=$(dirname "$readelf")
 # Tracked, so that a change shows in a diff and the clean tree below covers it. These
 # are public facts. The archive is linked rather than packed, so its file is compared.
 check_asset() {
-    [ "$(unzip -p "$apk" "$1" | digest)" = "$(expected "$1")" ] || fail "$1 is not the expected file"
+    [ "$(unzip -p "$apk" "$1" | digest)" = "$(expected "${2:-$1}")" ] || fail "$1 is not the expected file"
 }
-check_asset assets/neural.bin
 trace_key=assets/trace.pub
 if [ "${1:-}" = public ]; then
     # Without this key the engine traces nothing, so its absence is what a public build promises.
     ! unzip -Z1 "$apk" | grep -qx "$trace_key" || fail "a public build carries $trace_key"
+    # The owner's model learned from personal traces, so it must never pass for the public one.
+    check_asset assets/neural.bin public/neural.bin
 else
+    check_asset assets/neural.bin
     check_asset "$trace_key"
 fi
 [ "$(digest < "$root/data/raw/ort/android/libonnxruntime.a")" = "$(expected libonnxruntime.a)" ] ||
@@ -96,6 +98,6 @@ cargo audit -q
 [ -z "$(git status --porcelain)" ] || fail "the tree has uncommitted changes"
 # Signing touches the signed file at any later time, so the build is judged on what it wrote.
 [ "$(modified "$unsigned")" -ge "$(git log -1 --format=%ct)" ] || fail "the APK is older than HEAD"
-contents() { unzip -v "$1" | awk '$8 ~ /\// && $8 !~ /^META-INF/ { print $7, $8 }' | sort; }
+contents() { unzip -v "$1" | awk '$7 ~ /^[0-9a-f]+$/ && length($7) == 8 && $8 !~ /^META-INF/ { print $7, $8 }' | sort; }
 [ "$(contents "$apk")" = "$(contents "$unsigned")" ] || fail "the signed APK is not this build"
 echo "Release checks passed."

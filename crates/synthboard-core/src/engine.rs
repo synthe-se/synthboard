@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use synthboard_seal::KEY_BYTES;
 use synthswipe::{
-    Affinities, Candidate, Grammar, Layout, Lexicon, Mix, Neural, POOL, Params, Reading, SENTENCE_START, Sample, best_first, correct,
-    decode_in_context, fits_gesture, fold, lean, signature, signature_distance, tokens,
+    Affinities, Candidate, Correction, Grammar, Layout, Lexicon, Mix, Neural, POOL, Params, Reading, SENTENCE_START, Sample, best_first, correct,
+    decode_in_context, fits_gesture, fold, lean, plain_letters, repair, signature, signature_distance, tokens,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use zeroize::Zeroize;
@@ -158,9 +158,6 @@ const FORGET_REACH: f32 = 1.5;
 /// A habit counts this many times more than corpus evidence: it is the user's
 /// own, and `context_weight` scales both.
 const HABIT_WEIGHT: f32 = 6.0;
-/// The most spatial cost an automatic correction may have: about one
-/// neighbouring key, so that a word is never rewritten on weak evidence.
-const AUTOCORRECT_COST: f32 = 3.0;
 
 crate::wire_struct! {
     /// Rules derived from the text field.
@@ -270,7 +267,7 @@ crate::wire_enum! {
         /// Erases everything learned, from the settings screen.
         ForgetAll,
         /// The keyboard opened on a field.
-        Shown { field: Field, before: String, after: String, cursor: u32 },
+        Shown { field: Field, before: String, after: String, start: u32, end: u32 },
         /// The keyboard closed.
         Hidden,
         Down { pointer: i32, x: f32, y: f32, t: u64 },
@@ -914,6 +911,12 @@ fn icon_of(action: &Action) -> Icon {
     }
 }
 
+/// Whether nothing glued to the start of a word makes it part of something longer: a
+/// handle, a path, a number with its unit.
+fn starts_word(before: Option<char>) -> bool {
+    before.is_none_or(|letter| joins_next_word(letter) && !matches!(letter, '/' | '@' | '#'))
+}
+
 /// A word without its last character, as a person sees characters.
 fn without_last_character(word: &str) -> String {
     let mut left: Vec<&str> = word.graphemes(true).collect();
@@ -1067,6 +1070,7 @@ impl Engine {
             catalog: self.catalog.clone(),
             trace_key: self.trace_key,
             memory_key: self.memory_key,
+            recents: self.recents.clone(),
             alphabet: self.alphabet,
             height_scale: self.height_scale,
             neural: self.neural.clone(),
@@ -1120,9 +1124,9 @@ impl Engine {
                 self.protected.clear();
                 self.clear_suggestions();
             }
-            Event::Shown { field, before, after, cursor } => {
+            Event::Shown { field, before, after, start, end } => {
                 replace_wiped(&mut self.after, if field.allows_reading() { after } else { String::new() });
-                self.shown(field, before, cursor);
+                self.shown(field, before, (start, end));
             }
             Event::Hidden => self.hidden(),
             Event::Screenshots { allowed } => self.screenshots = allowed,
@@ -1233,7 +1237,7 @@ impl Engine {
         self.out.push(Command::Look { pressed: self.pressed, shift });
     }
 
-    fn shown(&mut self, field: Field, before: String, cursor: u32) {
+    fn shown(&mut self, field: Field, before: String, selection: (u32, u32)) {
         // A restarted field gets no `Hidden`, and nothing may cross to the next one.
         self.confirm_pending();
         self.drop_undo();
@@ -1249,8 +1253,8 @@ impl Engine {
         if self.held == Held::Nothing {
             self.held = Held::Waiting;
         }
-        self.cursor = cursor;
-        self.selection = (cursor, cursor);
+        self.cursor = selection.1;
+        self.selection = selection;
         self.expected_selections.clear();
         self.end_word();
         self.layer = field.base_layer();
@@ -1759,7 +1763,7 @@ impl Engine {
             (Some([x, y]), Some(point)) => (x - point.x).hypot(y - point.y) <= TEACH_REACH_KEYS * layout.pitch(),
             _ => false,
         };
-                near(keys.first(), gesture.first()) && near(keys.last(), gesture.last())
+        near(keys.first(), gesture.first()) && near(keys.last(), gesture.last())
             && fits_gesture(layout, word, gesture, &self.params)
     }
 
@@ -2062,8 +2066,11 @@ impl Engine {
                 self.out.push(Command::Trail { on: false });
                 self.finish_gesture(&path);
             }
-            Touch::Popup { items, selected, .. } => {
+            Touch::Popup { items, selected, path, .. } => {
                 self.hide_popup();
+                if let Some(first) = path.first() {
+                    self.tap_point = [first.x, first.y];
+                }
                 if let Some(text) = selected.and_then(|index| items.into_iter().nth(index)) {
                     self.type_text(&text);
                 }
@@ -2112,8 +2119,9 @@ impl Engine {
         if let Some(index) = target {
             // Slide from shift: one capital, then the prior state (C-3).
             if let Some(Action::Text(text)) = self.key(index).map(|key| key.action.clone()) {
-                let capital = title_case(&text);
-                self.insert_text(&capital);
+                self.tap_point = self.key(index).map_or(self.tap_point, |key| key.center().into());
+                self.shift = Shift::OneShot;
+                self.type_text(&text);
                 self.set_shift(prior);
             }
             return;
@@ -2276,7 +2284,7 @@ impl Engine {
         if query.trim().is_empty() {
             return self.recents.clone();
         }
-        self.catalog.as_ref().map(|catalog| catalog.search(query)).unwrap_or_default()
+        self.catalog.as_ref().map_or_default(|catalog| catalog.search(query))
     }
 
     fn send_search(&mut self) {
@@ -2337,14 +2345,16 @@ impl Engine {
             return;
         }
         self.settle_phantom(text);
+        let is_letter = self.field.allows_reading() && text.chars().all(char::is_alphabetic);
+        if is_letter && self.typing.is_none() {
+            self.word_shift = self.shift;
+            self.typing = self.resumed_word();
+        }
         self.insert_text(&cased);
         self.spacing = Spacing::None;
         self.last_word = None;
         self.corrected = None;
-        if self.field.allows_reading() && text.chars().all(char::is_alphabetic) {
-            if self.typing.is_none() {
-                self.word_shift = self.shift;
-            }
+        if is_letter {
             let tap = self.tap_point;
             let typing = self.typing.get_or_insert_with(Typing::default);
             typing.remnant = false;
@@ -2357,6 +2367,33 @@ impl Engine {
         self.offer_corrections();
         self.consume_shift();
         self.refresh_shift();
+    }
+
+    /// The letters before the cursor, when typing goes on from them: after a few
+    /// backspaces, or from a word the field already held. Correcting only the letters
+    /// that follow would glue another word to them.
+    fn resumed_word(&mut self) -> Option<Typing> {
+        let start = self.before.char_indices().rev().take_while(|(_, letter)| letter.is_alphabetic()).last()?.0;
+        let word = self.before.get(start..)?.to_owned();
+        // It was queued as a word of its own, and it is not one.
+        if self.pending.as_ref().is_some_and(|pending| pending.written == word) {
+            self.drop_pending();
+        }
+        self.typing_from(&word)
+    }
+
+    /// Whether the word that ends the mirror is a whole one, that may be corrected and
+    /// learned: not the front of a longer word, nor the end of a handle or a path.
+    fn is_whole(&self, word: &str) -> bool {
+        let before = self.before.strip_suffix(word).and_then(|text| text.chars().next_back());
+        starts_word(before) && !self.after.chars().next().is_some_and(char::is_alphanumeric)
+    }
+
+    /// Whether what stands before the cursor since the last space is a listed word:
+    /// `hui` is not one, and `aujourd'hui` is.
+    fn ends_listed_word(&self) -> bool {
+        let start = self.before.rfind(char::is_whitespace).map_or(0, |index| index + 1);
+        self.before.get(start..).or_else(|| self.before.split_whitespace().next_back()).is_some_and(|text| self.is_valid_word(text))
     }
 
     fn is_valid_word(&self, word: &str) -> bool {
@@ -2410,85 +2447,118 @@ impl Engine {
         self.trace(format!("K\t{}", keys.join(" ")));
     }
 
-    /// Ranks what the taps may mean. An ordered list of `(word, cost, complete)`.
-    fn corrections(&self, typing: &Typing) -> Vec<(String, f32, bool)> {
-        let (Some(lexicon), Some(layout)) = (self.lexicon.as_ref(), self.layout()) else {
+    /// Reads the taps of a word with `read`, which gets the search's inputs and the
+    /// score of a word in this sentence. Blocked words are left out.
+    fn read_taps<'a>(
+        &self,
+        typing: &Typing,
+        read: impl Fn(&Layout, &dyn Fn(&str) -> f32) -> Vec<Correction<'a>>,
+    ) -> Vec<Correction<'a>> {
+        let (Some(layout), Some(decoding)) = (self.layout(), self.snapshot()) else {
             return Vec::new();
         };
         let previous = self.token_before(&typing.text);
         let history = self.history(&typing.text);
-        let context_weight = self.params.context_weight;
-        let decoding = self.snapshot();
         let joined = contexts(&history);
-        let context = |word: &str| decoding.as_ref().map_or(0.0, |d| context_weight * d.score(&previous, &history, &joined, word));
-        correct(layout, lexicon, &typing.taps, self.params.lambda, SUGGESTIONS, context)
-            .into_iter()
-            .filter(|found| !self.memory.is_blocked(found.surface))
-            .map(|found| (found.surface.to_owned(), found.cost, found.complete))
-            .collect()
+        let context = |word: &str| self.params.context_weight * decoding.score(&previous, &history, &joined, word);
+        let mut found = read(layout, &context);
+        found.retain(|found| !self.memory.is_blocked(found.surface));
+        found
     }
 
-    /// Shows the likely words while tapping, with the typed text kept reachable.
+    /// The words the taps may mean or begin, best first.
+    fn corrections(&self, typing: &Typing) -> Vec<String> {
+        let Some(lexicon) = self.lexicon.as_ref() else {
+            return Vec::new();
+        };
+        // A blocked word costs no slot: it goes before the cut.
+        let asked = SUGGESTIONS + self.memory.blocked_count();
+        let found = self.read_taps(typing, |layout, context| correct(layout, lexicon, &typing.taps, self.params.lambda, asked, context));
+        found.into_iter().take(SUGGESTIONS).map(|found| found.surface.to_owned()).collect()
+    }
+
+    /// The word to write in place of the typed one, if it is the likelier reading of the
+    /// taps: no margin is asked, as `repair` weighs both. Under the no-fight rules a word
+    /// listed in a language, one the user restored or one with inner capitals stays. Only
+    /// accents may come back to a word listed in none.
+    fn replacement(&self, typing: &Typing) -> Option<String> {
+        if !self.autocorrect
+            || !self.field.allows_suggestions()
+            || !self.field.allows_auto_spacing()
+            || has_inner_capital(&typing.text)
+            || typing.taps.len() < 2
+            || !self.is_whole(&typing.text)
+            || self.protected.iter().any(|word| word.to_lowercase() == typing.text.to_lowercase())
+        {
+            return None;
+        }
+        let lexicon = self.lexicon.as_ref()?;
+        let listed = self.is_valid_word(&typing.text);
+        let learned = self.memory.extra_words().is_some_and(|words| words.contains(&typing.text));
+        if learned || (listed && lexicon.languages(&typing.text) != 0) || (!listed && self.ends_listed_word()) {
+            return None;
+        }
+        let found = self.read_taps(typing, |layout, context| repair(layout, lexicon, &typing.text, &typing.taps, self.params.lambda, context));
+        let best = found.into_iter().find(|found| !listed || plain_letters(found.surface).eq(plain_letters(&typing.text)))?;
+        (best.score > 0.0).then(|| case_like(&self.memory.form(best.surface), &typing.text))
+    }
+
+    /// Shows the likely words while tapping, with the typed text kept reachable, and
+    /// always the word that ending this one would write.
     fn offer_corrections(&mut self) {
         if !self.field.allows_suggestions() {
             return;
         }
-        let Some(typing) = self.typing.clone() else {
+        let Some(typing) = self.typing.as_ref() else {
             return;
         };
-        let mut offered: Vec<String> = self
-            .corrections(&typing)
-            .into_iter()
-            .map(|(word, _, _)| case_like(&self.memory.form(&word), &typing.text))
-            .collect();
-        if !offered.contains(&typing.text) && !self.is_valid_word(&typing.text) {
-            offered.insert(1.min(offered.len()), typing.text.clone());
+        let mut offered: Vec<String> = Vec::new();
+        if self.is_whole(&typing.text) {
+            offered = self.corrections(typing).into_iter().map(|word| case_like(&self.memory.form(&word), &typing.text)).collect();
+            let replacement = self.replacement(typing);
+            if replacement.is_some() || !self.is_valid_word(&typing.text) {
+                offered.retain(|word| *word != typing.text);
+                offered.insert(LEFT_SLOT.min(offered.len()), typing.text.clone());
+            }
+            offered.truncate(BAR_SLOTS);
+            if let Some(word) = replacement.filter(|word| !offered.contains(word)) {
+                offered.truncate(RIGHT_SLOT);
+                offered.push(word);
+            }
         }
-        offered.truncate(BAR_SLOTS);
         self.show_alternatives(&offered);
         if let Some(current) = self.typing.as_mut() {
             current.offered = offered;
         }
     }
 
-    /// Learns a tapped word that stays as written.
+    /// Learns a tapped word that stays as written. A piece of something longer is no word.
     fn finish_typing_literal(&mut self) {
-        if let Some(typing) = self.typing.take() {
+        let Some(typing) = self.typing.take() else {
+            return;
+        };
+        if self.is_whole(&typing.text) {
             self.remember_written(&typing.text);
+        } else {
+            self.confirm_pending();
+            self.retry = None;
+            self.failed_gesture = None;
         }
     }
 
-    /// Replaces the tapped word when the word ends, under the no-fight rules:
-    /// a valid word, a protected word or a word with inner capitals stays.
+    /// Ends the tapped word, and writes its replacement if it has one.
     fn finish_typing(&mut self) {
-        let Some(typing) = self.typing.clone() else {
-            return;
-        };
-        let inner_capital = has_inner_capital(&typing.text);
-        if !self.field.allows_suggestions()
-            || !self.field.allows_auto_spacing()
-            || inner_capital
-            || typing.taps.len() < 2
-            || self.is_valid_word(&typing.text)
-            || self.protected.iter().any(|word| word.to_lowercase() == typing.text.to_lowercase())
-        {
+        let Some(written) = self.typing.as_ref().and_then(|typing| self.replacement(typing)) else {
             self.finish_typing_literal();
             return;
-        }
-        self.typing = None;
-        let best = self
-            .corrections(&typing)
-            .into_iter()
-            .find(|(_, cost, complete)| self.autocorrect && *complete && *cost <= AUTOCORRECT_COST);
-        if let Some((word, _, _)) = best {
-            let written = case_like(&self.memory.form(&word), &typing.text);
-            self.delete_units(utf16_len(&typing.text));
-            self.insert_text(&written);
-            self.remember_written(&written);
-            self.corrected = Some(Corrected { typed: typing.text, written });
-        } else {
-            self.remember_written(&typing.text);
-        }
+        };
+        let Some(typing) = self.typing.take() else {
+            return;
+        };
+        self.delete_units(utf16_len(&typing.text));
+        self.insert_text(&written);
+        self.remember_written(&written);
+        self.corrected = Some(Corrected { typed: typing.text, written });
     }
 
     /// Undoes the last correction, if the text still ends with it (B-9).
@@ -3100,7 +3170,7 @@ impl Engine {
             return;
         }
         if slot == LEFT_SLOT && self.revert_revision() {
-            let alternatives = self.last_word.as_ref().map(|word| word.alternatives.clone()).unwrap_or_default();
+            let alternatives = self.last_word.as_ref().map_or_default(|word| word.alternatives.clone());
             self.show_alternatives(&alternatives);
             return;
         }
@@ -3193,7 +3263,7 @@ mod tests {
         fn new(field: Field) -> Self {
             let mut engine = Engine::new();
             engine.step(Event::Resize { width: 1080.0, screen_height: 2424.0, density: DENSITY });
-            engine.set_lexicon(Arc::new(Lexicon::new([
+            engine.set_lexicon(Arc::new(Lexicon::with_languages([
                 ("bonjour", 150.0),
                 ("bonsoir", 100.0),
                 ("ou", 180.0),
@@ -3203,10 +3273,10 @@ mod tests {
                 ("than", 150.0),
                 ("merge", 120.0),
                 ("merde", 160.0),
-            ])));
+            ].map(|(word, weight)| (word, weight, FIRST_LANGUAGE | SECOND_LANGUAGE)))));
             engine.set_memory_key([1; KEY_BYTES]);
             let mut rig = Self { engine, text: String::new(), t: 10_000 };
-            let step = rig.engine.step(Event::Shown { field, before: String::new(), after: String::new(), cursor: 0 });
+            let step = rig.engine.step(Event::Shown { field, before: String::new(), after: String::new(), start: 0, end: 0 });
             rig.apply(step);
             rig.engine.load_memory("");
             rig
@@ -4532,7 +4602,7 @@ mod tests {
     fn a_password_never_enters_the_mirror() {
         let password = Field { input_type: android::CLASS_TEXT | android::PASSWORD, ime_options: 0 };
         let mut rig = Rig::new(password);
-        rig.send(Event::Shown { field: password, before: "secret".to_owned(), after: "deux".to_owned(), cursor: 6 });
+        rig.send(Event::Shown { field: password, before: "secret".to_owned(), after: "deux".to_owned(), start: 6, end: 6 });
         rig.tap("a");
         rig.send(Event::Context { before: "secret".to_owned(), after: "deux".to_owned() });
         assert_eq!(rig.engine.before, "");
@@ -4660,7 +4730,7 @@ mod tests {
         assert_eq!(rig.text, "il");
         rig.send(Event::Hidden);
         rig.text.clear();
-        rig.send(Event::Shown { field: Field { input_type: android::CLASS_TEXT, ime_options: 0 }, before: String::new(), after: String::new(), cursor: 0 });
+        rig.send(Event::Shown { field: Field { input_type: android::CLASS_TEXT, ime_options: 0 }, before: String::new(), after: String::new(), start: 0, end: 0 });
         rig.swipe("the");
         rig.swipe("what");
         rig.swipe("il");
@@ -4747,7 +4817,8 @@ mod tests {
             field: Field { input_type: android::CLASS_TEXT, ime_options: 0 },
             before: before.to_owned(),
             after: String::new(),
-            cursor,
+            start: cursor,
+            end: cursor,
         });
         rig.text = before.to_owned();
         rig
@@ -4849,7 +4920,8 @@ mod tests {
             field: Field { input_type: android::CLASS_TEXT, ime_options: 0 },
             before: before.to_owned(),
             after: after.to_owned(),
-            cursor,
+            start: cursor,
+            end: cursor,
         });
         let (x, y) = rig.space();
         let t = rig.t + 700;
@@ -5249,7 +5321,7 @@ mod tests {
         let step = rig.send(Event::Hidden);
         let text = rig.saved(&step).unwrap();
         assert_eq!(rig.engine.memory.to_text(), "");
-        rig.send(Event::Shown { field: rig.engine.field, before: String::new(), after: String::new(), cursor: 0 });
+        rig.send(Event::Shown { field: rig.engine.field, before: String::new(), after: String::new(), start: 0, end: 0 });
         rig.engine.load_memory(&text);
         assert!(rig.engine.memory.familiarity("bonjour") > 0.0);
     }
@@ -5258,7 +5330,7 @@ mod tests {
     fn nothing_is_saved_before_memory_arrives() {
         let mut rig = plain_rig();
         rig.send(Event::Hidden);
-        rig.send(Event::Shown { field: rig.engine.field, before: String::new(), after: String::new(), cursor: 0 });
+        rig.send(Event::Shown { field: rig.engine.field, before: String::new(), after: String::new(), start: 0, end: 0 });
         rig.swipe("bonjour");
         let step = rig.send(Event::Hidden);
         assert!(!step.commands.iter().any(|c| matches!(c, Command::SaveMemory)));
@@ -5279,7 +5351,7 @@ mod tests {
         let text = rig.engine.field;
         let secret = Field { input_type: android::CLASS_TEXT | android::PASSWORD, ime_options: 0 };
         let shown = |rig: &mut Rig, field| {
-            rig.send(Event::Shown { field, before: String::new(), after: String::new(), cursor: 0 })
+            rig.send(Event::Shown { field, before: String::new(), after: String::new(), start: 0, end: 0 })
         };
         assert!(shown(&mut rig, text).commands.contains(&Command::ProtectScreen { on: true }));
         rig.send(Event::Screenshots { allowed: true });
@@ -5406,7 +5478,7 @@ mod tests {
         rig.engine.undo = Some("deux".to_owned());
         rig.engine.import_for_test("bonjour\t3\n");
         let field = Field { input_type: android::CLASS_TEXT | android::PASSWORD, ime_options: 0 };
-        rig.send(Event::Shown { field, before: String::new(), after: String::new(), cursor: 0 });
+        rig.send(Event::Shown { field, before: String::new(), after: String::new(), start: 0, end: 0 });
         assert_eq!(rig.engine.undo, None);
         rig.engine.load_memory("");
         assert!(rig.engine.memory.familiarity("bonjour") > 0.0);
@@ -5651,7 +5723,7 @@ mod tests {
     fn memory_arriving_late_is_not_charged_for_words_learned_before_it() {
         let mut rig = plain_rig();
         rig.send(Event::Hidden);
-        rig.send(Event::Shown { field: rig.engine.field, before: String::new(), after: String::new(), cursor: 0 });
+        rig.send(Event::Shown { field: rig.engine.field, before: String::new(), after: String::new(), start: 0, end: 0 });
         rig.swipe("bonjour");
         rig.swipe("bonsoir");
         assert_eq!(rig.engine.learned.len(), 1);
@@ -5744,7 +5816,7 @@ mod tests {
     fn a_recovered_engine_can_type() {
         let mut rig = plain_rig();
         let mut engine = rig.engine.recovered();
-        engine.step(Event::Shown { field: rig.engine.field, before: String::new(), after: String::new(), cursor: 0 });
+        engine.step(Event::Shown { field: rig.engine.field, before: String::new(), after: String::new(), start: 0, end: 0 });
         assert!(engine.board.is_some());
         assert!(engine.lexicon().is_some());
         rig.engine = engine;
@@ -5865,11 +5937,205 @@ mod tests {
     fn yhan_is_offered_as_than_and_corrected_at_the_space() {
         let mut rig = Rig::new(Field { input_type: android::CLASS_TEXT, ime_options: 0 });
         type_word(&mut rig, "yhan");
-        let offered = rig.engine.typing.as_ref().map(|t| t.offered.clone()).unwrap_or_default();
+        let offered = rig.engine.typing.as_ref().map_or_default(|t| t.offered.clone());
         assert_eq!(offered.first().map(String::as_str), Some("than"));
         assert!(offered.contains(&"yhan".to_owned()));
         rig.tap_at(rig.space());
         assert_eq!(rig.text, "than ");
+    }
+
+    fn listed_rig(words: &[(&str, f32)]) -> Rig {
+        let mut rig = plain_rig();
+        rig.engine.set_lexicon(Arc::new(Lexicon::with_languages(words.iter().map(|&(word, weight)| (word, weight, FIRST_LANGUAGE)))));
+        rig
+    }
+
+    #[test]
+    fn a_word_finished_after_backspaces_is_corrected_whole() {
+        let mut rig = listed_rig(&[("recevoir", 130.0), ("voir", 160.0), ("soir", 150.0)]);
+        type_word(&mut rig, "recevior");
+        rig.engine.autocorrect = false;
+        rig.tap_at(rig.space());
+        rig.engine.autocorrect = true;
+        for _ in 0..4 {
+            rig.tap("⌫");
+        }
+        type_word(&mut rig, "oit");
+        rig.tap_at(rig.space());
+        assert_eq!(rig.text, "recevoir ");
+        rig.engine.confirm_pending();
+        assert_eq!(rig.engine.memory.familiarity("oit"), 0.0);
+        assert_eq!(rig.engine.memory.familiarity("recevior"), 0.0);
+        assert!(rig.engine.memory.familiarity("recevoir") > 0.0);
+    }
+
+    #[test]
+    fn letters_typed_inside_a_word_are_no_word() {
+        let mut rig = listed_rig(&[("soir", 150.0)]);
+        rig.send(Event::Shown { field: rig.engine.field, before: "bon".to_owned(), after: "r".to_owned(), start: 3, end: 3 });
+        type_word(&mut rig, "soi");
+        assert_eq!(rig.engine.typing.as_ref().unwrap().offered, Vec::<String>::new());
+        rig.tap_at(rig.space());
+        rig.engine.confirm_pending();
+        assert_eq!(rig.engine.before, "bonsoi ");
+        assert_eq!(rig.engine.memory.familiarity("bonsoi"), 0.0);
+    }
+
+    #[test]
+    fn what_is_glued_to_a_handle_a_path_or_a_number_stays() {
+        for start in ["@", "synthe.se/", "#", "3"] {
+            let mut rig = rig_with_text(start);
+            type_word(&mut rig, "yhan");
+            rig.tap_at(rig.space());
+            assert!(rig.text.ends_with("yhan "), "{}", rig.text);
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_listed_word_with_an_apostrophe_stays() {
+        let mut rig = listed_rig(&[("aujourd'hui", 150.0), ("huit", 250.0)]);
+        type_word(&mut rig, "hui");
+        rig.tap_at(rig.space());
+        assert_eq!(rig.text, "huit ");
+        rig.text.clear();
+        type_word(&mut rig, "aujourd'hui");
+        rig.tap_at(rig.space());
+        assert_eq!(rig.text, "aujourd'hui ");
+    }
+
+    #[test]
+    fn a_letter_from_a_long_press_counts_where_it_was_pressed() {
+        let mut rig = plain_rig();
+        rig.tap("p");
+        let (x, y) = rig.center("e");
+        let t = rig.t + 700;
+        rig.send(Event::Down { pointer: 0, x, y, t });
+        rig.send(Event::Deadline { t: t + LONG_PRESS_MS });
+        rig.send(Event::Up { pointer: 0, x, y, t: t + LONG_PRESS_MS + 50 });
+        let typing = rig.engine.typing.as_ref().unwrap();
+        assert_eq!((typing.text.as_str(), typing.taps.last()), ("pé", Some(&[x, y])));
+    }
+
+    #[test]
+    fn a_capital_slid_from_shift_belongs_to_its_word() {
+        let mut rig = plain_rig();
+        let (from, to) = (rig.center("⇧"), rig.center("t"));
+        let t = rig.t + 700;
+        rig.send(Event::Down { pointer: 0, x: from.0, y: from.1, t });
+        rig.send(Event::Up { pointer: 0, x: to.0, y: to.1, t: t + 50 });
+        type_word(&mut rig, "han");
+        assert_eq!(rig.text, "Than");
+        assert_eq!(rig.engine.typing.as_ref().unwrap().text, "Than");
+        rig.tap_at(rig.space());
+        assert_eq!(rig.text, "Than ");
+    }
+
+    #[test]
+    fn a_stale_cursor_does_not_cut_the_word_being_typed() {
+        for start in [0, 3] {
+            let mut rig = rig_with_text("salut ");
+            rig.send(Event::Shown { field: rig.engine.field, before: "salut ".to_owned(), after: String::new(), start, end: start });
+            rig.tap("y");
+            rig.send(Event::Selection { start: 7, end: 7 });
+            type_word(&mut rig, "han");
+            assert_eq!(rig.engine.typing.as_ref().unwrap().text, "yhan");
+            assert_eq!(rig.engine.cursor, 10);
+        }
+    }
+
+    #[test]
+    fn a_field_that_opens_with_a_selection_deletes_it() {
+        let mut rig = plain_rig();
+        rig.send(Event::Shown { field: rig.engine.field, before: String::new(), after: String::new(), start: 0, end: 9 });
+        let step = rig.tap_step("⌫");
+        assert!(step.commands.contains(&Command::DeleteSelection), "{:?}", step.commands);
+    }
+
+    #[test]
+    fn only_accents_come_back_to_a_rarely_listed_word() {
+        let mut rig = plain_rig();
+        let words = [("deja", 48.0, 0), ("déjà", 152.0, FIRST_LANGUAGE), ("cote", 110.0, FIRST_LANGUAGE), ("côté", 180.0, FIRST_LANGUAGE), ("moniste", 46.0, 0), ("moniste's", 40.0, 0), ("modiste", 190.0, FIRST_LANGUAGE)];
+        rig.engine.set_lexicon(Arc::new(Lexicon::with_languages(words)));
+        for word in ["deja", "cote", "moniste"] {
+            type_word(&mut rig, word);
+            rig.tap_at(rig.space());
+        }
+        assert_eq!(rig.text, "déjà cote moniste ");
+    }
+
+    #[test]
+    fn the_bar_always_shows_what_ending_the_word_writes() {
+        let mut rig = listed_rig(&[("abandon", 220.0), ("abadonner", 130.0), ("abadonnes", 130.0), ("abadonnez", 130.0), ("abadonnent", 130.0)]);
+        type_word(&mut rig, "abadon");
+        let typing = rig.engine.typing.clone().unwrap();
+        assert_eq!(rig.engine.replacement(&typing).as_deref(), Some("abandon"));
+        assert!(typing.offered.contains(&"abandon".to_owned()) && typing.offered.contains(&"abadon".to_owned()), "{:?}", typing.offered);
+        rig.tap_at(rig.space());
+        assert_eq!(rig.text, "abandon ");
+    }
+
+    #[test]
+    fn the_typed_letters_stay_in_the_bar_unless_they_are_a_word_that_stays() {
+        let offered = |words: &[(&str, f32, u8)], typed: &str| {
+            let mut rig = plain_rig();
+            rig.engine.set_lexicon(Arc::new(Lexicon::with_languages(words.iter().copied())));
+            type_word(&mut rig, typed);
+            rig.engine.typing.as_ref().map_or_default(|typing| typing.offered.clone())
+        };
+        let accents = [("deja", 48.0, 0), ("déjà", 152.0, FIRST_LANGUAGE)];
+        assert!(offered(&accents, "deja").contains(&"deja".to_owned()));
+        assert_eq!(offered(&accents, "xw"), ["xw"]);
+        let words = [("bon", 100.0, FIRST_LANGUAGE), ("bonjour", 150.0, FIRST_LANGUAGE)];
+        assert_eq!(offered(&words, "bon").iter().filter(|word| *word == "bon").count(), 1);
+    }
+
+    #[test]
+    fn a_field_that_takes_no_suggestion_keeps_what_was_typed() {
+        for input_type in [android::CLASS_TEXT | android::NO_SUGGESTIONS, android::CLASS_TEXT | android::URI, android::CLASS_TEXT | android::EMAIL] {
+            let mut rig = Rig::new(Field { input_type, ime_options: 0 });
+            type_word(&mut rig, "yhan");
+            let typing = rig.engine.typing.clone().unwrap_or_default();
+            assert_eq!(rig.engine.replacement(&typing), None);
+        }
+    }
+
+    #[test]
+    fn a_single_letter_is_never_replaced() {
+        let mut rig = listed_rig(&[("a", 250.0), ("bonjour", 100.0)]);
+        rig.tap("z");
+        rig.tap_at(rig.space());
+        assert_eq!(rig.text, "z ");
+    }
+
+    #[test]
+    fn a_word_continued_after_its_space_is_not_learned_by_halves() {
+        let mut rig = listed_rig(&[("bonjour", 100.0)]);
+        rig.engine.autocorrect = false;
+        type_word(&mut rig, "daro");
+        rig.tap_at(rig.space());
+        rig.tap("⌫");
+        type_word(&mut rig, "nne");
+        rig.tap_at(rig.space());
+        rig.engine.confirm_pending();
+        assert_eq!(rig.text, "daronne ");
+        assert_eq!(rig.engine.memory.familiarity("daro"), 0.0);
+        assert!(rig.engine.memory.familiarity("daronne") > 0.0);
+    }
+
+    #[test]
+    fn a_blocked_word_costs_no_place_in_the_bar() {
+        let mut rig = listed_rig(&[("bon", 150.0), ("bonne", 140.0), ("bonjour", 130.0), ("bonsoir", 120.0), ("bonus", 110.0)]);
+        rig.engine.forget("bon");
+        type_word(&mut rig, "bon");
+        let typing = rig.engine.typing.clone().unwrap();
+        assert_eq!(rig.engine.corrections(&typing), ["bonne", "bonus", "bonjour", "bonsoir"]);
+    }
+
+    #[test]
+    fn a_panic_keeps_the_recent_emoji() {
+        let mut rig = plain_rig();
+        rig.send(Event::Recents { items: vec!["🍕".to_owned()] });
+        assert_eq!(rig.engine.recovered().recents, ["🍕"]);
     }
 
     fn refuse_once(rig: &mut Rig) {
@@ -5884,7 +6150,7 @@ mod tests {
         let saved = rig.engine.memory.to_text();
         rig.send(Event::Hidden);
         rig.text.clear();
-        rig.send(Event::Shown { field: rig.engine.field, before: String::new(), after: String::new(), cursor: 0 });
+        rig.send(Event::Shown { field: rig.engine.field, before: String::new(), after: String::new(), start: 0, end: 0 });
         rig.engine.load_memory(&saved);
     }
 
@@ -6225,7 +6491,7 @@ mod tests {
             Arc::make_mut(&mut rig.engine.memory).learn("voir", "où", |_| true);
             type_word(&mut rig, "ou");
             let typing = rig.engine.typing.clone().unwrap();
-            rig.engine.corrections(&typing).first().map(|found| found.0.clone()).unwrap()
+            rig.engine.corrections(&typing).first().cloned().unwrap()
         };
         assert_eq!(first_offered(100.0), "ou");
         assert_eq!(first_offered(190.0), "où");

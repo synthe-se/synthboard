@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use crate::engine::BAR_SLOTS;
-use synthswipe::{Lexicon, SENTENCE_START, signature_distance, tokens};
+use synthswipe::{Lexicon, SENTENCE_START, fold, signature_distance, tokens};
 
 /// Uses before a word missing from the lexicon becomes swipeable (B-10.6).
 const VALIDATIONS: u32 = 2;
@@ -133,6 +133,8 @@ impl Memory {
             .words
             .iter()
             .filter(|&(word, &count)| count >= VALIDATIONS && !known(word) && !self.blocked.contains(word))
+            // One key is a tap. A swipe that means it is a word misread, not a word to learn.
+            .filter(|(word, _)| fold(word).len() > 1)
             .map(|(word, _)| word.as_str())
             .collect();
         self.extra = (!learned.is_empty())
@@ -458,6 +460,14 @@ mod tests {
         memory.unlearn(&[], "pour", "zzgloop", |_| false);
         assert!(!memory.extra_words().is_some_and(|words| words.contains("zzgloop")));
         assert_eq!(memory.words.get("zzgloop"), Some(&1));
+    }
+
+    #[test]
+    fn a_single_letter_never_becomes_a_word_to_swipe() {
+        let memory = Memory::parse("l\t9\nzzgloop\t9\n", |_| false);
+        assert!(memory.extra_words().is_some_and(|words| words.contains("zzgloop") && !words.contains("l")));
+        // `ç'a`, swiped by mistake for `ça`, was learned as these two.
+        assert!(Memory::parse("ç'\t9\na\t9\n", |_| false).extra_words().is_none());
     }
 
     #[test]

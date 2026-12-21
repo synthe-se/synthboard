@@ -7,11 +7,11 @@ targets = ["aarch64-linux-android"]
 yanked = "deny"
 
 [licenses]
-# Licensing is decided later: this only records what is in use.
+# What an Apache-2.0 app may link: a new licence here is a decision.
 allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0", "Zlib"]
 confidence-threshold = 0.9
 
-# Our own crates have no licence yet, by choice.
+# Our own crates are never published to a registry.
 [licenses.private]
 ignore = true
 
