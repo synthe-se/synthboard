@@ -22,6 +22,12 @@ import org.robolectric.annotation.GraphicsMode
 private const val PORTRAIT = "w411dp-h923dp-port-xxhdpi"
 private const val LANDSCAPE = "w923dp-h411dp-land-xxhdpi"
 private const val PICTURE_WIDTH = 1233f
+private const val TELEVISION = "w960dp-h540dp-land-television-xhdpi"
+private const val TELEVISION_WIDTH_SHARE = 0.6f
+private const val TELEVISION_HEIGHT_SHARE = 0.75f
+
+// `g`, in the middle of the second row of the fixture's keys.
+private const val TELEVISION_KEY = 14
 private const val CURVE_POINTS = 4
 private const val CURVE_STEPS = 10
 
@@ -127,6 +133,34 @@ class KeyboardViewTest {
         keyboard.setSuggestions(Command.Suggestions("bonjour", "bonsoir", "bonheur"))
         keyboard.setLook(-1, ShiftLook.LOCKED)
         keyboard.snapshot("src/test/snapshots/suggestions.png")
+    }
+
+    /** A television at 1080p, the keyboard as wide as the service makes it there. */
+    @Config(qualifiers = TELEVISION)
+    @Test
+    fun a_remotes_ring_on_a_key() {
+        val keyboard = televisionView()
+        keyboard.setFocus(TELEVISION_KEY, -1)
+        keyboard.snapshot("src/test/snapshots/ring-key.png")
+    }
+
+    @Config(qualifiers = TELEVISION)
+    @Test
+    fun a_remotes_ring_on_a_word_of_the_bar() {
+        val keyboard = televisionView()
+        keyboard.setSuggestions(Command.Suggestions("bonjour", "bonsoir", "bon"))
+        keyboard.setFocus(-1, 1)
+        keyboard.snapshot("src/test/snapshots/ring-word.png")
+    }
+
+    private fun televisionView(): KeyboardView {
+        val width = (context.resources.displayMetrics.widthPixels * TELEVISION_WIDTH_SHARE).toInt()
+        val bar = 48f * density
+        val row = 62.4f * density * TELEVISION_HEIGHT_SHARE
+        return KeyboardView(context) { sent += it }.apply {
+            setKeys(bar + row * 4f, bar, ShellFixtures.keys(width.toFloat(), row, bar))
+            layOut(width)
+        }
     }
 
     @Test

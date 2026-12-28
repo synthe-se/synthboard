@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings as AndroidSettings
@@ -31,6 +33,9 @@ object Settings {
     const val TRAIL = "trail"
     const val HEIGHT = "height"
     const val FULL_HEIGHT = 100
+
+    /** The usual height on a television, in percent: rows at a phone's height would take half the screen. */
+    private const val TV_HEIGHT = 75
     const val QWERTY = "qwerty"
     const val TRACES = "traces"
     const val TONE = "tone"
@@ -53,6 +58,13 @@ object Settings {
     }
 
     fun hasTraceKey(context: Context): Boolean = traceKey(context) != null
+
+    /** A television: its keyboard is reached with a remote's arrows, from a sofa. */
+    fun isTelevision(context: Context): Boolean = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+
+    /** The keyboard's height in percent, as the user set it or as suits the device. */
+    fun height(context: Context, store: SharedPreferences): Int =
+        store.getInt(HEIGHT, if (isTelevision(context)) TV_HEIGHT else FULL_HEIGHT)
 
     /** Where a file is written first, so that a cut leaves the old one whole. */
     fun temporary(name: String) = "$name.tmp"
@@ -157,11 +169,11 @@ open class SettingsActivity : Activity() {
         fun show(percent: Int) {
             label.text = getString(R.string.height, percent)
         }
-        show(store.getInt(Settings.HEIGHT, Settings.FULL_HEIGHT))
+        show(Settings.height(this, store))
         list.addView(label)
         list.addView(SeekBar(this).apply {
             max = MAX_HEIGHT - MIN_HEIGHT
-            progress = store.getInt(Settings.HEIGHT, Settings.FULL_HEIGHT) - MIN_HEIGHT
+            progress = Settings.height(context, store) - MIN_HEIGHT
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
                     show(value + MIN_HEIGHT)

@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use libfuzzer_sys::fuzz_target;
-use synthboard_core::{Catalog, Command, DrawnKey, Engine, Event, Field, Icon, NextWords, Step};
+use synthboard_core::{Arrow, Catalog, Command, DrawnKey, Engine, Event, Field, Icon, NextWords, Step};
 use synthswipe::{Affinities, Bigrams, Encoder, Grammar, Lexicon, MODEL_HEAD_BYTES, MODEL_MAGIC, Neural, fold, split_model};
 
 const EVENT_BYTES: usize = 22;
@@ -90,7 +90,7 @@ fn event(chunk: &[u8]) -> Event {
     let number = u32::from(chunk[14]) * 4;
     let wild = float(&chunk[17..]);
     let flag = chunk[14] % 2 == 0;
-    match chunk[0] % 31 {
+    match chunk[0] % 37 {
         0 => Event::Resize { width: x.max(1.0) * 4.0, screen_height: y.max(1.0) * 4.0, density: f32::from(chunk[13] % 4 + 1) },
         1 => Event::Shown {
             field: Field { input_type: u32::from(chunk[13]) | (u32::from(chunk[14]) << 12), ime_options: u32::from(chunk[15]) << 20 },
@@ -124,6 +124,10 @@ fn event(chunk: &[u8]) -> Event {
         27 => Event::Traces { on: flag },
         28 => Event::HoverEnd { x, y, t },
         29 => Event::ToneChosen { variant: number, variants: u32::from(chunk[15]) },
+        30 => Event::Remote { on: flag },
+        31 | 32 => Event::ArrowKey { arrow: [Arrow::Left, Arrow::Right, Arrow::Up, Arrow::Down][usize::from(chunk[13] % 4)] },
+        33 | 34 => Event::CentreKey { down: flag, t },
+        35 => Event::BackKey,
         _ => Event::Move { pointer, x: wild, y: float(&chunk[18..]), t },
     }
 }

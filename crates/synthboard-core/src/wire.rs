@@ -52,6 +52,21 @@ crate::wire_enum! {
         SaveRecents { items: Vec<String> },
         /// Stores the skin tone chosen, for the panel and the next start.
         SaveTone { tone: u32 },
+        /// Rings the key a remote's arrows stand on, or the bar's slot counted from the left; -1 for neither.
+        Focus { key: i32, slot: i32 },
+        /// Closes the keyboard: a remote's Back key found nothing else to close.
+        Close,
+    }
+}
+
+crate::wire_enum! {
+    /// One of the four arrows of a remote control.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Arrow {
+        Left,
+        Right,
+        Up,
+        Down,
     }
 }
 
@@ -100,5 +115,8 @@ crate::wire_enum! {
         Delete,
         Enter,
         Emoji,
+        /// The two keys that move the cursor in the text, on a keyboard driven by a remote.
+        CursorLeft,
+        CursorRight,
     }
 }

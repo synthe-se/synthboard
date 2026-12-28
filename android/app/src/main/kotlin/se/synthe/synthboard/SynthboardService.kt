@@ -2,12 +2,15 @@ package se.synthe.synthboard
 
 import android.content.SharedPreferences
 import android.graphics.Paint
+import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -17,6 +20,7 @@ import android.view.inputmethod.InlineSuggestionsRequest
 import android.view.inputmethod.InlineSuggestionsResponse
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import se.synthe.synthboard.core.Arrow
 import se.synthe.synthboard.core.Command
 import se.synthe.synthboard.core.EmojiItem
 import se.synthe.synthboard.core.Event
@@ -45,6 +49,8 @@ class SynthboardService : InputMethodService() {
     private var emojiLoading = false
     private var tone = 0
     private var haptics = true
+
+    private val byRemote by lazy { Settings.isTelevision(this) }
 
     private var readable = false
 
@@ -171,7 +177,8 @@ class SynthboardService : InputMethodService() {
         val saved = preferences()
         haptics = saved.getBoolean(Settings.HAPTICS, true)
         view?.showTrail = saved.getBoolean(Settings.TRAIL, true)
-        send(Event.HeightScale(saved.getInt(Settings.HEIGHT, Settings.FULL_HEIGHT) / Settings.FULL_HEIGHT.toFloat()))
+        send(Event.Remote(byRemote))
+        send(Event.HeightScale(Settings.height(this, saved) / Settings.FULL_HEIGHT.toFloat()))
         send(Event.Alphabet(saved.getBoolean(Settings.QWERTY, false)))
         send(Event.Screenshots(saved.getBoolean(Settings.SCREENSHOTS, false)))
         send(Event.Neural(saved.getBoolean(Settings.NEURAL, true)))
@@ -210,7 +217,7 @@ class SynthboardService : InputMethodService() {
         val root = FrameLayout(this)
         guarded {
             val height = ViewGroup.LayoutParams.WRAP_CONTENT
-            root.addView(keyboardView(), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height))
+            root.addView(if (byRemote) card(keyboardView()) else keyboardView(), keyboardFrame())
             val inline = InlineStrip(this)
             root.addView(inline, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height))
             strip = inline
@@ -226,6 +233,81 @@ class SynthboardService : InputMethodService() {
 
     override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
         guarded { strip?.inflate(response.inlineSuggestions) }
+        return true
+    }
+
+    /**
+     * As wide as the screen under fingers. On a television, a narrower block in the middle, clear of the
+     * edge a set may crop: keys a screen wide would be a long way apart for arrows.
+     */
+    private fun keyboardFrame(): FrameLayout.LayoutParams {
+        val height = ViewGroup.LayoutParams.WRAP_CONTENT
+        if (!byRemote) return FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
+        val metrics = resources.displayMetrics
+        return FrameLayout.LayoutParams((metrics.widthPixels * TV_WIDTH_SHARE).toInt(), height, Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = (metrics.heightPixels * TV_SAFE_SHARE).toInt()
+        }
+    }
+
+    /**
+     * On a television the keyboard floats over a film or a home screen: a card with round corners and a
+     * little room around the keys, not a band cut straight across the picture.
+     */
+    private fun card(keys: KeyboardView): View {
+        val density = resources.displayMetrics.density
+        val room = (CARD_ROOM_DP * density).toInt()
+        keys.floating = true
+        return FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Palette(this@SynthboardService).background)
+                cornerRadius = CARD_RADIUS_DP * density
+            }
+            setPadding(room, 0, room, room)
+            addView(keys, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    /** A remote's centre key, or the Enter that cheap remotes send for it: never a real keyboard's Enter. */
+    private fun isCentreKey(event: KeyEvent): Boolean = when (event.keyCode) {
+        KeyEvent.KEYCODE_DPAD_CENTER -> true
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
+            event.device?.keyboardType != InputDevice.KEYBOARD_TYPE_ALPHABETIC
+        else -> false
+    }
+
+    private fun arrowOf(keyCode: Int): Arrow? = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_LEFT -> Arrow.LEFT
+        KeyEvent.KEYCODE_DPAD_RIGHT -> Arrow.RIGHT
+        KeyEvent.KEYCODE_DPAD_UP -> Arrow.UP
+        KeyEvent.KEYCODE_DPAD_DOWN -> Arrow.DOWN
+        else -> null
+    }
+
+    /** Whether the remote's keys are the keyboard's: only while it shows, on a television. */
+    private fun takesRemote() = byRemote && isInputViewShown
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!takesRemote()) return super.onKeyDown(keyCode, event)
+        val arrow = arrowOf(keyCode)
+        when {
+            // A held arrow repeats by the system's own clock: each repeat is one more step.
+            arrow != null -> send(Event.ArrowKey(arrow))
+            // A held centre key is one press: the core times what a hold means.
+            isCentreKey(event) -> if (event.repeatCount == 0) send(Event.CentreKey(true, event.eventTime.toULong()))
+            keyCode == KeyEvent.KEYCODE_BACK -> Unit
+            else -> return super.onKeyDown(keyCode, event)
+        }
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (!takesRemote()) return super.onKeyUp(keyCode, event)
+        when {
+            arrowOf(keyCode) != null -> Unit
+            isCentreKey(event) -> send(Event.CentreKey(false, event.eventTime.toULong()))
+            keyCode == KeyEvent.KEYCODE_BACK -> if (!event.isCanceled) send(Event.BackKey)
+            else -> return super.onKeyUp(keyCode, event)
+        }
         return true
     }
 
@@ -342,6 +424,8 @@ class SynthboardService : InputMethodService() {
             is Command.SaveRecents ->
                 preferences().edit().putString(Settings.RECENTS, command.items.joinToString(" ")).apply()
             is Command.Announce -> view?.contentDescription = spoken(command)
+            is Command.Focus -> view?.setFocus(command.key, command.slot)
+            is Command.Close -> requestHideSelf(0)
         }
     }
 
@@ -350,6 +434,8 @@ class SynthboardService : InputMethodService() {
         Icon.DELETE -> getString(R.string.key_delete)
         Icon.ENTER -> getString(R.string.key_enter)
         Icon.EMOJI -> getString(R.string.key_emoji)
+        Icon.CURSOR_LEFT -> getString(R.string.key_cursor_left)
+        Icon.CURSOR_RIGHT -> getString(R.string.key_cursor_right)
         Icon.NONE -> command.text.ifEmpty { getString(R.string.key_space) }
     }
 
@@ -369,5 +455,15 @@ class SynthboardService : InputMethodService() {
         /** What the keyboard reads around the cursor: little, as it cannot be wiped from the JVM. */
         const val CONTEXT_CHARS = 256
         const val MILLIS_PER_SECOND = 1000
+
+        /** The keyboard's share of a television's width: ten keys that arrows cross in a few presses. */
+        const val TV_WIDTH_SHARE = 0.6f
+
+        /** The card's corners, twice a key's, and the room between its edge and the keys. */
+        const val CARD_RADIUS_DP = 2 * KEY_RADIUS_DP
+        const val CARD_ROOM_DP = 8f
+
+        /** What a television may crop at an edge: the 5 % of Android TV's layout guidelines. */
+        const val TV_SAFE_SHARE = 0.05f
     }
 }

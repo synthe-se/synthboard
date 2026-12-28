@@ -63,6 +63,16 @@ object Icons {
                 path.lineTo(15f, 10.2f)
                 canvas.drawPath(path, stroke)
             }
+            Icon.CURSOR_LEFT, Icon.CURSOR_RIGHT -> {
+                // One arrow, mirrored: a shaft with a head as open as Enter's.
+                if (icon == Icon.CURSOR_RIGHT) canvas.scale(-1f, 1f, GRID / 2, GRID / 2)
+                path.moveTo(19f, 12f)
+                path.lineTo(5f, 12f)
+                path.moveTo(10.5f, 6.5f)
+                path.lineTo(5f, 12f)
+                path.lineTo(10.5f, 17.5f)
+                canvas.drawPath(path, stroke)
+            }
             Icon.NONE -> Unit
         }
         stroke.strokeWidth = width

@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use synthswipe::{Key as DecoderKey, Layout, is_key_label};
 
+use crate::wire::Arrow;
+
 /// What pressing a key does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -14,6 +16,8 @@ pub enum Action {
     Enter,
     Layer(Layer),
     Emoji,
+    /// Moves the cursor in the text by one character, on a keyboard driven by a remote.
+    Cursor { forward: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,12 +80,29 @@ const DATE: &str = "1 2 3 /\n\
                     4 5 6 :\n\
                     7 8 9 del\n\
                     abc 0 space enter";
-const LETTER_BOTTOM: &str = "sym:1.5 , emoji space:4 . enter:1.5";
-const SYMBOL_BOTTOM: &str = "abc:1.5 , emoji space:4 . enter:1.5";
-const MORE_SYMBOL_BOTTOM: &str = "abc:1.5 < emoji space:4 > enter:1.5";
-const PASSWORD_BOTTOM: &str = "sym:1.5 , space:5 . enter:1.5";
-const URL_BOTTOM: &str = "sym:1.5 / space:5 . enter:1.5";
-const EMAIL_BOTTOM: &str = "sym:1.5 @ space:5 . enter:1.5";
+/// The middle of the bottom row, between the two characters beside it: five key widths in all.
+const EMOJI_AND_SPACE: &str = "emoji space:4";
+const SPACE_ALONE: &str = "space:5";
+/// A remote cannot drag the space bar, so the cursor has its two keys. The emoji panel is touch-only.
+const CURSOR_AND_SPACE: &str = "left space:3 right";
+
+/// The bottom row: the key that changes layer, a character, the middle, a character, Enter.
+fn bottom_row(layer: Layer, purpose: Purpose, remote: bool) -> String {
+    let (switch, before, after) = match (layer, purpose) {
+        (Layer::MoreSymbols, _) => ("abc", "<", ">"),
+        (Layer::Symbols, _) => ("abc", ",", "."),
+        (_, Purpose::Url) => ("sym", "/", "."),
+        (_, Purpose::Email) => ("sym", "@", "."),
+        (_, Purpose::Text | Purpose::Password) => ("sym", ",", "."),
+    };
+    let plain = matches!(layer, Layer::Alpha) && !matches!(purpose, Purpose::Text);
+    let middle = match (remote, plain) {
+        (true, _) => CURSOR_AND_SPACE,
+        (false, true) => SPACE_ALONE,
+        (false, false) => EMOJI_AND_SPACE,
+    };
+    format!("{switch}:1.5 {before} {middle} {after} enter:1.5")
+}
 
 const DIGITS: &str = "1234567890";
 
@@ -169,6 +190,8 @@ fn parse_token(token: &str) -> (Option<Action>, String, f32) {
         "space" => (Some(Action::Space), ""),
         "enter" => (Some(Action::Enter), "⏎"),
         "emoji" => (Some(Action::Emoji), "☺"),
+        "left" => (Some(Action::Cursor { forward: false }), "←"),
+        "right" => (Some(Action::Cursor { forward: true }), "→"),
         "sym" => (Some(Action::Layer(Layer::Symbols)), "?123"),
         "more" => (Some(Action::Layer(Layer::MoreSymbols)), "=\\<"),
         "abc" => (Some(Action::Layer(Layer::Alpha)), LETTERS_LABEL),
@@ -214,21 +237,23 @@ pub struct Board {
 }
 
 impl Board {
-    /// Lays out a layer for a window `width` pixels wide.
+    /// Lays out a layer for a window `width` pixels wide, for fingers.
+    #[cfg(test)]
     #[must_use]
     pub fn new(alphabet: Alphabet, layer: Layer, purpose: Purpose, screen: Screen, height_scale: f32) -> Self {
+        Self::laid_out(alphabet, layer, purpose, screen, height_scale, false)
+    }
+
+    /// Lays out a layer for a window `width` pixels wide, for fingers or for a remote's arrows.
+    #[must_use]
+    pub fn laid_out(alphabet: Alphabet, layer: Layer, purpose: Purpose, screen: Screen, height_scale: f32, remote: bool) -> Self {
         let Screen { width, height, density } = screen;
-        let bottom = match purpose {
-            Purpose::Text => LETTER_BOTTOM,
-            Purpose::Password => PASSWORD_BOTTOM,
-            Purpose::Url => URL_BOTTOM,
-            Purpose::Email => EMAIL_BOTTOM,
-        };
+        let bottom = bottom_row(layer, purpose, remote);
         let rows = match (layer, alphabet) {
-            (Layer::Alpha, Alphabet::Azerty) => [AZERTY, bottom],
-            (Layer::Alpha, Alphabet::Qwerty) => [QWERTY, bottom],
-            (Layer::Symbols, _) => [SYMBOLS, SYMBOL_BOTTOM],
-            (Layer::MoreSymbols, _) => [MORE_SYMBOLS, MORE_SYMBOL_BOTTOM],
+            (Layer::Alpha, Alphabet::Azerty) => [AZERTY, bottom.as_str()],
+            (Layer::Alpha, Alphabet::Qwerty) => [QWERTY, bottom.as_str()],
+            (Layer::Symbols, _) => [SYMBOLS, bottom.as_str()],
+            (Layer::MoreSymbols, _) => [MORE_SYMBOLS, bottom.as_str()],
             (Layer::Numbers, _) => [NUMBERS, ""],
             (Layer::Phone, _) => [PHONE, ""],
             (Layer::Date, _) => [DATE, ""],
@@ -305,6 +330,41 @@ impl Board {
             .enumerate()
             .min_by(|a, b| a.1.distance_squared(x, y).total_cmp(&b.1.distance_squared(x, y)))
             .map(|(index, _)| index)
+    }
+
+    /// Where a remote starts: the key nearest the middle of the keys, so that every other is few presses away.
+    #[must_use]
+    pub fn middle_key(&self) -> Option<usize> {
+        let top = self.keys.first().map_or(0.0, |key| key.y);
+        let width = self.keys.iter().map(|key| key.x + key.width).fold(0.0, f32::max);
+        self.key_at(width / 2.0, f32::midpoint(top, self.height))
+    }
+
+    /// The key an arrow leads to from `from`, if there is one that way. Left and right stay in the row, and go round
+    /// from one end to the other: the far side of a row is then one press away. Up and down go to the next row, to the key under `column`: the place the user last chose sideways, so that crossing a wide
+    /// key and coming back returns to the same key.
+    #[must_use]
+    pub fn toward(&self, from: usize, arrow: Arrow, column: f32) -> Option<usize> {
+        let here = self.keys.get(from)?;
+        let same_row = |key: &Key| (key.y - here.y).abs() < f32::EPSILON;
+        let others = || self.keys.iter().enumerate().filter(|(index, _)| *index != from);
+        let by_x = |a: &(usize, &Key), b: &(usize, &Key)| a.1.x.total_cmp(&b.1.x);
+        let row = || others().filter(|(_, key)| same_row(key));
+        match arrow {
+            Arrow::Left => row().filter(|(_, key)| key.x < here.x).max_by(by_x).or_else(|| row().max_by(by_x)),
+            Arrow::Right => row().filter(|(_, key)| key.x > here.x).min_by(by_x).or_else(|| row().min_by(by_x)),
+            Arrow::Up | Arrow::Down => {
+                let beyond = |key: &Key| if arrow == Arrow::Up { key.y < here.y } else { key.y > here.y };
+                let row = others()
+                    .filter(|(_, key)| beyond(key))
+                    .map(|(_, key)| key.y)
+                    .min_by(|a, b| (a - here.y).abs().total_cmp(&(b - here.y).abs()))?;
+                others()
+                    .filter(|(_, key)| (key.y - row).abs() < f32::EPSILON)
+                    .min_by(|a, b| a.1.distance_squared(column, row).total_cmp(&b.1.distance_squared(column, row)))
+            }
+        }
+        .map(|(index, _)| index)
     }
 }
 
@@ -418,6 +478,97 @@ mod tests {
         let hints: String = board.keys.iter().map(|key| key.hint.as_str()).collect();
         assert_eq!(hints, DIGITS);
         assert_eq!(board.keys.first().map(|key| key.label.as_str()), Some("q"));
+    }
+
+    fn remote_board(layer: Layer, purpose: Purpose) -> Board {
+        Board::laid_out(Alphabet::Azerty, layer, purpose, PHONE, 1.0, true)
+    }
+
+    fn label_toward(board: &Board, from: &str, arrow: Arrow, column: f32) -> Option<String> {
+        let from = board.keys.iter().position(|key| key.label == from)?;
+        board.toward(from, arrow, column).and_then(|to| board.keys.get(to)).map(|key| key.label.clone())
+    }
+
+    #[test]
+    fn a_remote_gets_cursor_keys_and_no_emoji_key_on_every_page() {
+        for (layer, purpose) in [
+            (Layer::Alpha, Purpose::Text),
+            (Layer::Alpha, Purpose::Password),
+            (Layer::Alpha, Purpose::Url),
+            (Layer::Alpha, Purpose::Email),
+            (Layer::Symbols, Purpose::Text),
+            (Layer::MoreSymbols, Purpose::Text),
+        ] {
+            let keys = remote_board(layer, purpose).keys;
+            assert!(!keys.iter().any(|key| key.action == Action::Emoji), "{layer:?} {purpose:?}");
+            for forward in [false, true] {
+                assert!(keys.iter().any(|key| key.action == Action::Cursor { forward }), "{layer:?} {purpose:?}");
+            }
+            let right_edge = keys.iter().map(|key| key.x + key.width).fold(0.0, f32::max);
+            assert!((right_edge - PHONE.width).abs() < 0.5, "{layer:?} {purpose:?}: the row is as wide as the others");
+        }
+        assert!(remote_board(Layer::Alpha, Purpose::Url).keys.iter().any(|key| key.label == "/"));
+        assert!(remote_board(Layer::Alpha, Purpose::Email).keys.iter().any(|key| key.label == "@"));
+    }
+
+    #[test]
+    fn fingers_keep_the_bottom_rows_they_had() {
+        let labels = |layer, purpose| -> Vec<String> {
+            let keys = Board::new(Alphabet::Azerty, layer, purpose, PHONE, 1.0).keys;
+            let bottom = keys.last().map_or(0.0, |key| key.y);
+            keys.iter()
+                .filter(|key| (key.y - bottom).abs() < f32::EPSILON)
+                .map(|key| if key.action == Action::Space { format!("space{}", (key.width / (PHONE.width / LETTER_COLUMNS)).round()) } else { key.label.clone() })
+                .collect()
+        };
+        assert_eq!(labels(Layer::Alpha, Purpose::Text), ["?123", ",", "☺", "space4", ".", "⏎"]);
+        assert_eq!(labels(Layer::Alpha, Purpose::Password), ["?123", ",", "space5", ".", "⏎"]);
+        assert_eq!(labels(Layer::Alpha, Purpose::Url), ["?123", "/", "space5", ".", "⏎"]);
+        assert_eq!(labels(Layer::Alpha, Purpose::Email), ["?123", "@", "space5", ".", "⏎"]);
+        assert_eq!(labels(Layer::Symbols, Purpose::Password), [LETTERS_LABEL, ",", "☺", "space4", ".", "⏎"]);
+        assert_eq!(labels(Layer::MoreSymbols, Purpose::Text), [LETTERS_LABEL, "<", "☺", "space4", ">", "⏎"]);
+    }
+
+    #[test]
+    fn left_and_right_stay_in_the_row_and_go_round_its_ends() {
+        let board = remote_board(Layer::Alpha, Purpose::Text);
+        assert_eq!(label_toward(&board, "g", Arrow::Left, 0.0).as_deref(), Some("f"));
+        assert_eq!(label_toward(&board, "g", Arrow::Right, 0.0).as_deref(), Some("h"));
+        assert_eq!(label_toward(&board, "a", Arrow::Left, 0.0).as_deref(), Some("p"));
+        assert_eq!(label_toward(&board, "p", Arrow::Right, 0.0).as_deref(), Some("a"));
+        assert_eq!(label_toward(&board, "w", Arrow::Left, 0.0).as_deref(), Some("⇧"));
+        assert_eq!(label_toward(&board, "⇧", Arrow::Left, 0.0).as_deref(), Some("⌫"));
+        assert_eq!(label_toward(&board, "⏎", Arrow::Right, 0.0).as_deref(), Some("?123"));
+    }
+
+    #[test]
+    fn up_and_down_take_the_key_under_the_column() {
+        let board = remote_board(Layer::Alpha, Purpose::Text);
+        let column = |label: &str| board.keys.iter().find(|key| key.label == label).map_or(0.0, |key| key.center().0);
+        assert_eq!(label_toward(&board, "g", Arrow::Up, column("g")).as_deref(), Some("t"));
+        // The third row is shifted by half a key: under the middle of `g` two keys meet, and the first one wins.
+        assert_eq!(label_toward(&board, "g", Arrow::Down, column("g")).as_deref(), Some("c"));
+        assert_eq!(label_toward(&board, "h", Arrow::Down, column("h")).as_deref(), Some("v"));
+        assert_eq!(label_toward(&board, "t", Arrow::Up, column("t")), None);
+        let space = board.keys.iter().position(|key| key.action == Action::Space);
+        // The space bar is under several letters: the column says which one the user came from.
+        for letter in ["c", "v", "b"] {
+            let from = board.keys.iter().position(|key| key.label == letter);
+            assert_eq!(from.and_then(|from| board.toward(from, Arrow::Down, column(letter))), space, "{letter}");
+            let back = space.and_then(|space| board.toward(space, Arrow::Up, column(letter))).and_then(|to| board.keys.get(to));
+            assert_eq!(back.map(|key| key.label.as_str()), Some(letter));
+        }
+        assert_eq!(space.and_then(|space| board.toward(space, Arrow::Down, 0.0)), None);
+    }
+
+    #[test]
+    fn a_remote_starts_in_the_middle_of_the_keys() {
+        let label = |layer| {
+            let board = remote_board(layer, Purpose::Text);
+            board.middle_key().and_then(|key| board.keys.get(key)).map(|key| key.label.clone())
+        };
+        assert_eq!(label(Layer::Alpha).as_deref(), Some("g"));
+        assert_eq!(label(Layer::Numbers).as_deref(), Some("5"));
     }
 
     #[test]

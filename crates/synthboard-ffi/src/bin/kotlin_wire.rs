@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use synthboard_core::codec::{Described, Shape, Slot, Variant};
-use synthboard_core::{BAR_SLOTS, Command, DrawnKey, EmojiGroup, EmojiItem, Event, Field, Haptic, Icon, LETTERS_LABEL, POPUP_HEIGHT_DP, SEARCH_CELLS, SKIN_TONES, SLOT_CENTERS, ShiftLook, Step};
+use synthboard_core::{Arrow, BAR_SLOTS, Command, DrawnKey, EmojiGroup, EmojiItem, Event, Field, Haptic, Icon, LETTERS_LABEL, POPUP_HEIGHT_DP, SEARCH_CELLS, SKIN_TONES, SLOT_CENTERS, ShiftLook, Step};
 use synthboard_ffi::{Call, KEPT_BYTES, Reply};
 use synthboard_seal::KEY_BYTES;
 
@@ -177,6 +177,7 @@ fn main() -> std::io::Result<()> {
         &Icon::SHAPE,
         &Haptic::SHAPE,
         &ShiftLook::SHAPE,
+        &Arrow::SHAPE,
         &EmojiItem::SHAPE,
         &EmojiGroup::SHAPE,
         &Call::SHAPE,
@@ -263,7 +264,7 @@ mod tests {
     fn an_enum_of_names_is_an_enum_class() {
         let code = generated(&Icon::SHAPE);
         assert!(code.contains("enum class Icon {"));
-        assert!(code.contains("NONE, SHIFT, DELETE, ENTER, EMOJI;"));
+        assert!(code.contains("NONE, SHIFT, DELETE, ENTER, EMOJI, CURSOR_LEFT, CURSOR_RIGHT;"));
     }
 
     #[test]

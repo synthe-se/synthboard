@@ -18,4 +18,4 @@ pub use emoji::{Catalog, EmojiGroup, EmojiItem, SKIN_TONES};
 pub use engine::{BAR_SLOTS, Decoding, Engine, Event, FIRST_LANGUAGE, Field, Language, NEXT_WORD_MARGIN, SEARCH_CELLS, SECOND_LANGUAGE, SLOT_CENTERS, Step};
 pub use memory::{Memory, contexts};
 pub use predict::NextWords;
-pub use wire::{Command, DrawnKey, Haptic, Icon, ShiftLook};
+pub use wire::{Arrow, Command, DrawnKey, Haptic, Icon, ShiftLook};

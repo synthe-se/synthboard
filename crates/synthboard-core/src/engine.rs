@@ -15,7 +15,11 @@ use crate::emoji::{Catalog, SKIN_TONES};
 use crate::memory::{Memory, contexts};
 use crate::predict::{NextWords, mail_domains};
 use crate::board::{Action, Alphabet, BAR_DP, Board, Layer, POPUP_HEIGHT_DP, Purpose, Screen, popup_of};
-use crate::wire::{Command, DrawnKey, Haptic, Icon, ShiftLook};
+use crate::wire::{Arrow, Command, DrawnKey, Haptic, Icon, ShiftLook};
+
+mod remote;
+
+use remote::Focus;
 
 /// Android `InputType` and `EditorInfo` constants used for field rules.
 mod android {
@@ -311,6 +315,14 @@ crate::wire_enum! {
         HoverEnd { x: f32, y: f32, t: u64 },
         /// A skin tone popup closed on this item, of this many.
         ToneChosen { variant: u32, variants: u32 },
+        /// Whether the keys are reached with a remote control's arrows, as on a television, and not with fingers.
+        Remote { on: bool },
+        /// An arrow of the remote was pressed, or repeats while held.
+        ArrowKey { arrow: Arrow },
+        /// The remote's centre key went down or came up.
+        CentreKey { down: bool, t: u64 },
+        /// The remote's Back key was pressed.
+        BackKey,
     }
 }
 
@@ -488,6 +500,8 @@ enum Touch {
     Repeat { count: u32 },
     DeleteSwipe { anchor: f32, words: u32, base_cursor: u32 },
     ShiftDrag { prior: Shift },
+    /// A cursor key is held and steps on its own.
+    Step { forward: bool },
 }
 
 /// The whole keyboard.
@@ -571,6 +585,16 @@ pub struct Engine {
     last_up: Option<u64>,
     last_shift_tap: Option<u64>,
     last_space_tap: Option<u64>,
+    /// A remote's arrows reach the keys, not fingers.
+    remote: bool,
+    /// What the remote's ring is on.
+    focus: Option<Focus>,
+    /// Where the user last went sideways, which up and down keep to.
+    column: f32,
+    /// A hold of the remote opened the popup or the bubble, which then waits for the arrows.
+    sticky: bool,
+    /// Which slots of the bar show something, from the left.
+    bar_filled: [bool; BAR_SLOTS],
     out: Vec<Command>,
 }
 
@@ -907,6 +931,8 @@ fn icon_of(action: &Action) -> Icon {
         Action::Delete => Icon::Delete,
         Action::Enter => Icon::Enter,
         Action::Emoji => Icon::Emoji,
+        Action::Cursor { forward: false } => Icon::CursorLeft,
+        Action::Cursor { forward: true } => Icon::CursorRight,
         _ => Icon::None,
     }
 }
@@ -1020,6 +1046,11 @@ impl Engine {
             last_up: None,
             last_shift_tap: None,
             last_space_tap: None,
+            remote: false,
+            focus: None,
+            column: 0.0,
+            sticky: false,
+            bar_filled: [false; BAR_SLOTS],
             out: Vec::new(),
         }
     }
@@ -1078,6 +1109,7 @@ impl Engine {
             autocorrect: self.autocorrect,
             tracing: self.tracing,
             screenshots: self.screenshots,
+            remote: self.remote,
             // A panic must not open a secret field: its rules outlive the crash.
             field: self.field,
             layer: self.field.base_layer(),
@@ -1179,11 +1211,16 @@ impl Engine {
             }
             Event::HoverEnd { x, y, t } => self.hover_ended(x, y, t),
             Event::ToneChosen { variant, variants } => self.tone_chosen(variant, variants),
+            Event::Remote { on } => self.set_remote(on),
+            Event::ArrowKey { arrow } => self.arrow(arrow),
+            Event::CentreKey { down, t } => self.ok(down, t),
+            Event::BackKey => self.back(),
         }
         self.after_step()
     }
 
     fn after_step(&mut self) -> Step {
+        self.settle_focus();
         if matches!(self.touch, Touch::Idle) {
             self.deadline = None;
         }
@@ -1198,7 +1235,8 @@ impl Engine {
             return;
         }
         let screen = Screen { width: self.width, height: self.screen_height, density: self.density };
-        let board = Board::new(self.alphabet, self.layer, self.field.purpose(), screen, self.height_scale);
+        let stood = self.focused_key_point();
+        let board = Board::laid_out(self.alphabet, self.layer, self.field.purpose(), screen, self.height_scale, self.remote);
         let shifted = self.shift != Shift::Off;
         let keys = board
             .keys
@@ -1226,6 +1264,7 @@ impl Engine {
         });
         self.board = Some(board);
         self.send_look();
+        self.refocus(stood);
     }
 
     fn send_look(&mut self) {
@@ -1260,6 +1299,8 @@ impl Engine {
         self.layer = field.base_layer();
         self.touch = Touch::Idle;
         self.pointer = None;
+        self.sticky = false;
+        self.focus = None;
         self.shift = Shift::Off;
         self.refresh_shift();
         self.rebuild();
@@ -1403,6 +1444,7 @@ impl Engine {
         }
         self.touch = Touch::Idle;
         self.pointer = None;
+        self.sticky = false;
         self.press(-1);
     }
 
@@ -1864,6 +1906,10 @@ impl Engine {
     }
 
     fn down(&mut self, pointer: i32, x: f32, y: f32, t: u64) {
+        if self.sticky {
+            // A finger on the screen ends what the remote left open.
+            self.cancel();
+        }
         if self.pointer.is_some() {
             if !matches!(self.touch, Touch::Key { .. }) {
                 return;
@@ -1894,7 +1940,7 @@ impl Engine {
         self.press(i32::try_from(key).unwrap_or(-1));
         let action = self.key(key).map(|k| k.action.clone());
         self.deadline = match action {
-            Some(Action::Delete) => Some(t.saturating_add(DELETE_DELAY_MS)),
+            Some(Action::Delete | Action::Cursor { .. }) => Some(t.saturating_add(DELETE_DELAY_MS)),
             Some(Action::Space | Action::Shift) => Some(t.saturating_add(MENU_PRESS_MS)),
             Some(Action::Text(_)) => Some(t.saturating_add(LONG_PRESS_MS)),
             _ => None,
@@ -1949,6 +1995,7 @@ impl Engine {
             | Touch::Bar { .. }
             | Touch::SearchRow { .. }
             | Touch::Forget { .. }
+            | Touch::Step { .. }
             | Touch::Repeat { .. } => {}
         }
         match self.touch {
@@ -2089,7 +2136,7 @@ impl Engine {
                 }
             }
             Touch::ShiftDrag { prior } => self.release_shift(prior, x, y, t),
-            Touch::Cursor { .. } | Touch::Repeat { .. } | Touch::Idle => {
+            Touch::Cursor { .. } | Touch::Repeat { .. } | Touch::Step { .. } | Touch::Idle => {
                 self.refresh_shift();
             }
         }
@@ -2160,8 +2207,18 @@ impl Engine {
                         self.cancel();
                     }
                     Some(Action::Text(text)) => self.open_popup(key, &text),
+                    Some(Action::Cursor { forward }) => {
+                        self.move_cursor(if forward { 1 } else { -1 });
+                        self.touch = Touch::Step { forward };
+                        self.deadline = Some(t.saturating_add(DELETE_REPEAT_MS));
+                    }
                     _ => {}
                 }
+            }
+            Touch::Step { forward } => {
+                let forward = *forward;
+                self.move_cursor(if forward { 1 } else { -1 });
+                self.deadline = Some(t.saturating_add(DELETE_REPEAT_MS));
             }
             Touch::Bar { x } => {
                 let x = *x;
@@ -2242,6 +2299,7 @@ impl Engine {
                 self.rebuild();
             }
             Action::Emoji => self.open_panel(),
+            Action::Cursor { forward } => self.move_cursor(if forward { 1 } else { -1 }),
             Action::Shift => {}
         }
     }
@@ -5205,6 +5263,8 @@ mod tests {
         assert_eq!(icon_of(&Action::Shift), Icon::Shift);
         assert_eq!(icon_of(&Action::Delete), Icon::Delete);
         assert_eq!(icon_of(&Action::Enter), Icon::Enter);
+        assert_eq!(icon_of(&Action::Cursor { forward: false }), Icon::CursorLeft);
+        assert_eq!(icon_of(&Action::Cursor { forward: true }), Icon::CursorRight);
         assert_eq!(icon_of(&Action::Emoji), Icon::Emoji);
         assert_eq!(icon_of(&Action::Space), Icon::None);
     }
@@ -7205,5 +7265,324 @@ mod tests {
         rig.swipe("peur");
         rig.swipe("aller");
         assert_eq!(rig.text, "peur aller");
+    }
+
+    const PLAIN_FIELD: Field = Field { input_type: android::CLASS_TEXT, ime_options: 0 };
+
+    fn remote_rig(field: Field) -> Rig {
+        let mut rig = Rig::new(field);
+        rig.send(Event::Remote { on: true });
+        rig
+    }
+
+    /// The label under the ring, or the slot it is on.
+    fn ring(rig: &Rig) -> String {
+        match rig.engine.focus {
+            Some(Focus::Key(key)) => rig.engine.key(key).map(|key| if key.action == Action::Space { "space".to_owned() } else { key.label.clone() }).unwrap(),
+            Some(Focus::Slot(slot)) => format!("slot {slot}"),
+            None => "nothing".to_owned(),
+        }
+    }
+
+    fn arrows(rig: &mut Rig, arrows: &[Arrow]) -> Step {
+        let mut last = Step::default();
+        for arrow in arrows {
+            last = rig.send(Event::ArrowKey { arrow: *arrow });
+        }
+        last
+    }
+
+    /// A short press of the centre key.
+    fn press_ok(rig: &mut Rig) -> Step {
+        rig.t += 700;
+        let t = rig.t;
+        rig.send(Event::CentreKey { down: true, t });
+        rig.send(Event::CentreKey { down: false, t: t + 40 })
+    }
+
+    /// Holds the centre key past the long press, and lets go.
+    fn hold_ok(rig: &mut Rig) -> Step {
+        rig.t += 700;
+        let t = rig.t;
+        let step = rig.send(Event::CentreKey { down: true, t });
+        let due = step.deadline.unwrap();
+        rig.send(Event::Deadline { t: due });
+        rig.send(Event::CentreKey { down: false, t: due + 50 })
+    }
+
+    fn with_predictions(rig: &mut Rig, table: &str) {
+        rig.engine.set_language(Arc::new(Affinities::default()), Arc::new(Grammar::default()), Arc::new(NextWords::parse(table)));
+        rig.send(Event::LanguageReady);
+    }
+
+    #[test]
+    fn a_remote_gets_its_ring_in_the_middle_when_the_keyboard_opens() {
+        let mut rig = Rig::new(PLAIN_FIELD);
+        let step = rig.send(Event::Remote { on: true });
+        assert_eq!(ring(&rig), "g");
+        let key = i32::try_from(rig.engine.board.as_ref().unwrap().keys.iter().position(|key| key.label == "g").unwrap()).unwrap();
+        assert!(step.commands.contains(&Command::Focus { key, slot: -1 }));
+        arrows(&mut rig, &[Arrow::Left, Arrow::Up]);
+        assert_eq!(ring(&rig), "r");
+        let shown = rig.send(Event::Shown { field: PLAIN_FIELD, before: String::new(), after: String::new(), start: 0, end: 0 });
+        assert_eq!(ring(&rig), "g", "a new field starts in the middle again");
+        assert!(shown.commands.contains(&Command::Focus { key, slot: -1 }));
+    }
+
+    #[test]
+    fn fingers_never_get_a_ring() {
+        let mut rig = Rig::new(PLAIN_FIELD);
+        let shown = rig.send(Event::Shown { field: PLAIN_FIELD, before: String::new(), after: String::new(), start: 0, end: 0 });
+        assert!(!shown.commands.iter().any(|c| matches!(c, Command::Focus { .. })));
+        for event in [Event::ArrowKey { arrow: Arrow::Left }, Event::CentreKey { down: true, t: 20_000 }, Event::CentreKey { down: false, t: 20_040 }, Event::BackKey] {
+            let step = rig.send(event);
+            assert_eq!(step, Step::default());
+        }
+        assert_eq!(rig.text, "");
+    }
+
+    #[test]
+    fn the_centre_key_types_what_the_ring_is_on() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        press_ok(&mut rig);
+        arrows(&mut rig, &[Arrow::Up, Arrow::Right]);
+        press_ok(&mut rig);
+        arrows(&mut rig, &[Arrow::Down, Arrow::Down, Arrow::Down]);
+        assert_eq!(ring(&rig), "space");
+        press_ok(&mut rig);
+        assert_eq!(rig.text, "gy ");
+    }
+
+    #[test]
+    fn up_and_down_come_back_to_the_column_the_user_chose() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        arrows(&mut rig, &[Arrow::Right, Arrow::Down, Arrow::Down]);
+        assert_eq!(ring(&rig), "space");
+        arrows(&mut rig, &[Arrow::Up, Arrow::Up]);
+        assert_eq!(ring(&rig), "h");
+    }
+
+    #[test]
+    fn the_ring_stops_at_the_bottom_and_under_an_empty_bar() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        let step = arrows(&mut rig, &[Arrow::Down; 6]);
+        assert_eq!(ring(&rig), "space");
+        assert!(!step.commands.iter().any(|c| matches!(c, Command::Focus { .. })), "a move that goes nowhere says nothing");
+        arrows(&mut rig, &[Arrow::Up; 6]);
+        assert_eq!(ring(&rig), "t", "an empty bar is not a place to go");
+    }
+
+    #[test]
+    fn left_and_right_go_round_the_ends_of_a_row() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        arrows(&mut rig, &[Arrow::Left; 5]);
+        assert_eq!(ring(&rig), "m");
+        arrows(&mut rig, &[Arrow::Right]);
+        assert_eq!(ring(&rig), "q");
+        arrows(&mut rig, &[Arrow::Left, Arrow::Up]);
+        assert_eq!(ring(&rig), "p", "the column is where the ring arrived");
+    }
+
+    #[test]
+    fn a_held_centre_key_opens_the_accents_which_wait_for_the_arrows() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        arrows(&mut rig, &[Arrow::Up, Arrow::Left, Arrow::Left]);
+        assert_eq!(ring(&rig), "e");
+        let released = hold_ok(&mut rig);
+        assert_eq!(rig.text, "", "letting go types nothing: a remote cannot slide to choose");
+        assert_eq!(released.deadline, None);
+        let step = arrows(&mut rig, &[Arrow::Right]);
+        assert!(step.commands.iter().any(|c| matches!(c, Command::Popup { selected: 1, items, .. } if items[1] == "è")));
+        arrows(&mut rig, &[Arrow::Up, Arrow::Down]);
+        assert_eq!(ring(&rig), "e", "the ring waits under the popup");
+        let chosen = press_ok(&mut rig);
+        assert_eq!(rig.text, "è");
+        assert!(chosen.commands.iter().any(|c| matches!(c, Command::Popup { items, .. } if items.is_empty())));
+        press_ok(&mut rig);
+        assert_eq!(rig.text, "èe");
+    }
+
+    #[test]
+    fn the_arrows_go_round_the_ends_of_a_popup() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        arrows(&mut rig, &[Arrow::Up, Arrow::Left, Arrow::Left]);
+        hold_ok(&mut rig);
+        arrows(&mut rig, &[Arrow::Left]);
+        press_ok(&mut rig);
+        assert_eq!(rig.text, "3", "the last item of the top row's `e` is its digit");
+        hold_ok(&mut rig);
+        arrows(&mut rig, &[Arrow::Left, Arrow::Right]);
+        press_ok(&mut rig);
+        assert_eq!(rig.text, "3é");
+        hold_ok(&mut rig);
+        let step = arrows(&mut rig, &[Arrow::Up, Arrow::Down]);
+        assert!(!step.commands.iter().any(|c| matches!(c, Command::Popup { .. })), "a popup has one row");
+    }
+
+    #[test]
+    fn back_closes_a_popup_first_and_the_keyboard_next() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        arrows(&mut rig, &[Arrow::Up, Arrow::Left, Arrow::Left]);
+        hold_ok(&mut rig);
+        let closed = rig.send(Event::BackKey);
+        assert!(closed.commands.iter().any(|c| matches!(c, Command::Popup { items, .. } if items.is_empty())));
+        assert!(!closed.commands.contains(&Command::Close));
+        assert_eq!(rig.text, "");
+        arrows(&mut rig, &[Arrow::Right]);
+        assert_eq!(ring(&rig), "r", "the arrows are the ring's again");
+        assert!(rig.send(Event::BackKey).commands.contains(&Command::Close));
+    }
+
+    #[test]
+    fn a_finger_closes_what_the_remote_left_open() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        arrows(&mut rig, &[Arrow::Up, Arrow::Left, Arrow::Left]);
+        hold_ok(&mut rig);
+        let (x, y) = rig.center("a");
+        let t = rig.t + 700;
+        let touched = rig.send(Event::Down { pointer: 0, x, y, t });
+        assert!(touched.commands.iter().any(|c| matches!(c, Command::Popup { items, .. } if items.is_empty())));
+        rig.send(Event::Up { pointer: 0, x, y, t: t + 40 });
+        assert_eq!(rig.text, "a");
+    }
+
+    #[test]
+    fn a_held_centre_key_on_delete_repeats_until_it_is_released() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        for _ in 0..3 {
+            press_ok(&mut rig);
+        }
+        arrows(&mut rig, &[Arrow::Down, Arrow::Right, Arrow::Right, Arrow::Right, Arrow::Right, Arrow::Right]);
+        assert_eq!(ring(&rig), "⌫");
+        let t = rig.t + 700;
+        rig.send(Event::CentreKey { down: true, t });
+        let step = rig.send(Event::Deadline { t: t + DELETE_DELAY_MS });
+        assert_eq!(rig.text, "gg");
+        assert_eq!(step.deadline, Some(t + DELETE_DELAY_MS + DELETE_REPEAT_MS));
+        let moved = arrows(&mut rig, &[Arrow::Left]);
+        assert_eq!(ring(&rig), "⌫", "the ring stays under a held key");
+        assert!(!moved.commands.iter().any(|c| matches!(c, Command::Focus { .. })));
+        let step = rig.send(Event::CentreKey { down: false, t: t + 500 });
+        assert_eq!(step.deadline, None);
+        assert_eq!(rig.text, "gg");
+    }
+
+    #[test]
+    fn the_bar_is_above_the_top_row_and_the_centre_key_takes_its_word() {
+        let mut rig = remote_rig(TEXT_FIELD);
+        with_predictions(&mut rig, "<s>\tje the\nje\tsuis\n");
+        assert_eq!(rig.engine.predictions, ["Je", "The"]);
+        let step = arrows(&mut rig, &[Arrow::Up, Arrow::Up]);
+        assert_eq!(ring(&rig), "slot 1", "the word in the middle is the nearest");
+        assert!(step.commands.contains(&Command::Focus { key: -1, slot: 1 }));
+        arrows(&mut rig, &[Arrow::Left]);
+        assert_eq!(ring(&rig), "slot 0");
+        arrows(&mut rig, &[Arrow::Left, Arrow::Up]);
+        assert_eq!(ring(&rig), "slot 1", "round the left end, past the empty right slot");
+        arrows(&mut rig, &[Arrow::Right]);
+        assert_eq!(ring(&rig), "slot 0", "and round the right end");
+        arrows(&mut rig, &[Arrow::Right]);
+        assert_eq!(ring(&rig), "slot 1");
+        arrows(&mut rig, &[Arrow::Down]);
+        assert_eq!(ring(&rig), "t", "the key under the slot");
+        arrows(&mut rig, &[Arrow::Up]);
+        press_ok(&mut rig);
+        assert_eq!(rig.text, "Je");
+        assert_eq!(rig.engine.predictions, ["suis"]);
+        assert_eq!(ring(&rig), "slot 1", "the next word came under the ring");
+        press_ok(&mut rig);
+        assert_eq!(rig.text, "Je suis");
+    }
+
+    #[test]
+    fn the_ring_leaves_a_slot_that_emptied_and_goes_down_to_the_column() {
+        let mut rig = remote_rig(TEXT_FIELD);
+        with_predictions(&mut rig, "<s>\tje the\n");
+        arrows(&mut rig, &[Arrow::Up, Arrow::Up, Arrow::Left]);
+        assert_eq!(ring(&rig), "slot 0");
+        let step = press_ok(&mut rig);
+        assert_eq!(rig.text, "The");
+        assert_eq!(ring(&rig), "z", "nothing follows this word: back to the key under the slot");
+        assert!(step.commands.iter().any(|c| matches!(c, Command::Focus { slot: -1, .. })));
+    }
+
+    #[test]
+    fn a_held_centre_key_on_a_word_offers_to_forget_it_and_waits() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        with_predictions(&mut rig, "<s>\tje the\n");
+        arrows(&mut rig, &[Arrow::Up, Arrow::Up]);
+        rig.t += 700;
+        let t = rig.t;
+        rig.send(Event::CentreKey { down: true, t });
+        let step = rig.send(Event::Deadline { t: t + LONG_PRESS_MS });
+        assert!(step.commands.iter().any(|c| matches!(c, Command::ForgetBubble { word, .. } if word == "je")));
+        rig.send(Event::CentreKey { down: false, t: t + LONG_PRESS_MS + 50 });
+        assert_eq!(rig.engine.predictions, ["je", "the"], "letting go forgets nothing");
+        let kept = rig.send(Event::BackKey);
+        assert!(kept.commands.iter().any(|c| matches!(c, Command::Popup { items, .. } if items.is_empty())));
+        assert_eq!(rig.engine.predictions, ["je", "the"]);
+        hold_ok(&mut rig);
+        press_ok(&mut rig);
+        assert_eq!(rig.engine.predictions, ["the"]);
+        assert_eq!(rig.text, "");
+    }
+
+    #[test]
+    fn the_cursor_keys_step_over_whole_characters_and_repeat_while_held() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        rig.send(Event::Shown { field: PLAIN_FIELD, before: "né 👍🏽".to_owned(), after: "ab".to_owned(), start: 7, end: 7 });
+        arrows(&mut rig, &[Arrow::Down, Arrow::Down, Arrow::Left]);
+        assert_eq!(ring(&rig), "←");
+        assert!(selects(&press_ok(&mut rig), 3, 3), "an emoji with its skin tone is one step");
+        let t = rig.t + 700;
+        rig.send(Event::CentreKey { down: true, t });
+        assert!(selects(&rig.send(Event::Deadline { t: t + DELETE_DELAY_MS }), 3, 3), "a hold goes the way of its key");
+        assert!(selects(&rig.send(Event::Deadline { t: t + DELETE_DELAY_MS + DELETE_REPEAT_MS }), 3, 3));
+        rig.send(Event::CentreKey { down: false, t: t + 600 });
+        rig.t = t + 600;
+        arrows(&mut rig, &[Arrow::Right, Arrow::Right]);
+        assert_eq!(ring(&rig), "→");
+        let t = rig.t + 700;
+        rig.send(Event::CentreKey { down: true, t });
+        let first = rig.send(Event::Deadline { t: t + DELETE_DELAY_MS });
+        assert!(selects(&first, 8, 8));
+        assert_eq!(first.deadline, Some(t + DELETE_DELAY_MS + DELETE_REPEAT_MS));
+        let again = rig.send(Event::Deadline { t: t + DELETE_DELAY_MS + DELETE_REPEAT_MS });
+        assert!(selects(&again, 8, 8), "the field has not answered yet: the same place is asked for");
+        let released = rig.send(Event::CentreKey { down: false, t: t + 600 });
+        assert!(!released.commands.iter().any(|c| matches!(c, Command::Select { .. })), "a hold that repeated is no tap");
+        assert_eq!(released.deadline, None);
+    }
+
+    #[test]
+    fn the_ring_follows_its_place_to_another_page_of_keys() {
+        let mut rig = remote_rig(PLAIN_FIELD);
+        arrows(&mut rig, &[Arrow::Down, Arrow::Down, Arrow::Left, Arrow::Left, Arrow::Left]);
+        assert_eq!(ring(&rig), "?123");
+        let step = press_ok(&mut rig);
+        assert_eq!(ring(&rig), crate::LETTERS_LABEL, "the key that leads back is where the one that led here was");
+        assert!(step.commands.iter().any(|c| matches!(c, Command::Focus { .. })));
+        arrows(&mut rig, &[Arrow::Up, Arrow::Up, Arrow::Up]);
+        press_ok(&mut rig);
+        assert_eq!(rig.text, "1");
+    }
+
+    #[test]
+    fn a_password_is_typed_with_the_ring_like_anything_else() {
+        let mut rig = remote_rig(Field { input_type: android::CLASS_TEXT | android::PASSWORD, ime_options: 0 });
+        with_predictions(&mut rig, "<s>\tje the\n");
+        press_ok(&mut rig);
+        arrows(&mut rig, &[Arrow::Up, Arrow::Up]);
+        assert_eq!(ring(&rig), "t", "a password field offers no word to go up to");
+        press_ok(&mut rig);
+        assert_eq!(rig.text, "gt");
+    }
+
+    #[test]
+    fn a_crash_keeps_the_remote() {
+        let rig = remote_rig(PLAIN_FIELD);
+        let recovered = rig.engine.recovered();
+        assert!(recovered.remote);
+        assert!(recovered.board.as_ref().unwrap().keys.iter().any(|key| key.action == Action::Cursor { forward: true }));
     }
 }

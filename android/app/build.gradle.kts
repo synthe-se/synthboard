@@ -87,12 +87,16 @@ val nativeLibrary = tasks.register<Exec>("nativeLibrary") {
     // BTI and PAC need the standard library rebuilt with them, which only nightly flags do.
     // This keeps the stable compiler and turns those two flags on, rather than ship a nightly one.
     environment("RUSTC_BOOTSTRAP", "1")
-    // ONNX Runtime, static and built by `tools/build-ort.sh`.
-    environment("ORT_LIB_PATH", repository.resolve("data/raw/ort/android").path)
-    environment("ORT_CXX_STDLIB", "c++_static")
+    // ONNX Runtime, static and built by `tools/build-ort.sh`. It reads gestures, which a television's remote never
+    // makes: `-Psynthboard.onnx=false` builds the keyboard without it, and without needing `data/raw/ort`.
+    val onnx = providers.gradleProperty("synthboard.onnx").map(String::toBoolean).getOrElse(true)
+    if (onnx) {
+        environment("ORT_LIB_PATH", repository.resolve("data/raw/ort/android").path)
+        environment("ORT_CXX_STDLIB", "c++_static")
+    }
     commandLine(
-        "cargo", "build", "--release", "--target", "aarch64-linux-android",
-        "-p", "synthboard-ffi", "--lib", "--features", "onnx", "-Zbuild-std=std",
+        listOf("cargo", "build", "--release", "--target", "aarch64-linux-android", "-p", "synthboard-ffi", "--lib") +
+            (if (onnx) listOf("--features", "onnx") else emptyList()) + "-Zbuild-std=std",
     )
     outputs.upToDateWhen { false }
 }

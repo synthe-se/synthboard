@@ -79,11 +79,18 @@ class KeyboardView(context: Context, private val send: (Event) -> Unit) : View(c
     private var popup: Command.Popup? = null
     private var suggestions = List(BAR_SLOTS) { "" }
 
+    /** What a remote's ring is on: a key, or a slot of the bar from the left. -1 for neither. */
+    private var focusedKey = -1
+    private var focusedSlot = -1
+
     private val trail = Path()
     private var trailActive = false
     private var preview = ""
     var onGestureMoved: () -> Unit = {}
     var showTrail = true
+
+    /** Drawn on a card of its own colour, which this view then leaves to show through. */
+    var floating = false
     private var trailFading = false
     private var fadeStart = 0L
 
@@ -99,6 +106,12 @@ class KeyboardView(context: Context, private val send: (Event) -> Unit) : View(c
     fun setLook(pressedKey: Int, shift: ShiftLook) {
         pressed = pressedKey
         shiftLook = shift
+        invalidate()
+    }
+
+    fun setFocus(key: Int, slot: Int) {
+        focusedKey = key
+        focusedSlot = slot
         invalidate()
     }
 
@@ -213,7 +226,7 @@ class KeyboardView(context: Context, private val send: (Event) -> Unit) : View(c
     private fun drawBoard(canvas: Canvas) {
         iconPaint.color = palette.text
         trailPaint.color = palette.accent
-        canvas.drawColor(palette.background)
+        if (!floating) canvas.drawColor(palette.background)
         if (panelOpen) {
             emojiGrid.draw(canvas)
             return
@@ -241,12 +254,22 @@ class KeyboardView(context: Context, private val send: (Event) -> Unit) : View(c
         }
         val slots = SLOT_CENTERS.map { width * it }
         val room = width * SLOT_SHARE
-        suggestions.zip(slots).forEach { (word, x) ->
+        suggestions.zip(slots).forEachIndexed { index, (word, x) ->
             // A whole phrasing narrows to its slot rather than run into the next one.
             text.textScaleX = 1f
             text.textScaleX = minOf(1f, room / text.measureText(word).coerceAtLeast(1f))
+            text.color = palette.text
+            if (index == focusedSlot) {
+                // Under a remote's ring the word is drawn as the key is: light, with dark letters.
+                val gap = KEY_GAP_Y_DP * density
+                rect.set(x - width * SLOT_SHARE / 2, gap, x + width * SLOT_SHARE / 2, barHeight - gap)
+                fill.color = palette.text
+                canvas.drawRoundRect(rect, rect.height() / 2, rect.height() / 2, fill)
+                text.color = palette.background
+            }
             canvas.drawText(word, x, baseline, text)
         }
+        text.color = palette.text
         text.textScaleX = 1f
     }
 
@@ -283,8 +306,12 @@ class KeyboardView(context: Context, private val send: (Event) -> Unit) : View(c
         val gapX = KEY_GAP_X_DP * density
         val gapY = KEY_GAP_Y_DP * density
         rect.set(key.x + gapX, key.y + gapY, key.x + key.width - gapX, key.y + key.height - gapY)
+        // A remote's ring: the key it is on is light with dark letters, plain to see from a sofa.
+        val focused = index == focusedKey
+        val ink = if (focused) palette.background else palette.text
         fill.color = when {
             index == pressed -> palette.pressed
+            focused -> palette.text
             key.isFunction -> palette.function
             else -> palette.key
         }
@@ -292,6 +319,7 @@ class KeyboardView(context: Context, private val send: (Event) -> Unit) : View(c
         canvas.drawRoundRect(rect, radius, radius, fill)
         if (key.icon != Icon.NONE) {
             val solid = key.icon == Icon.SHIFT && shiftLook != ShiftLook.OFF
+            iconPaint.color = ink
             Icons.draw(canvas, key.icon, rect.centerX(), rect.centerY(), ICON_DP * density, iconPaint, solid)
             if (key.icon == Icon.SHIFT && shiftLook == ShiftLook.LOCKED) {
                 val half = ICON_DP * density * LOCK_BAR_SHARE
@@ -299,11 +327,12 @@ class KeyboardView(context: Context, private val send: (Event) -> Unit) : View(c
                 iconPaint.style = Paint.Style.STROKE
                 canvas.drawLine(rect.centerX() - half, y, rect.centerX() + half, y, iconPaint)
             }
+            iconPaint.color = palette.text
             return
         }
         val size = (if (key.isFunction) FUNCTION_SP else KEY_SP) * density
         text.textSize = minOf(size, rect.height() * MAX_TEXT_SHARE)
-        text.color = palette.text
+        text.color = ink
         canvas.drawText(key.label, rect.centerX(), text.centeredOn(rect.centerY()), text)
         if (key.hint.isNotEmpty()) {
             text.textSize = HINT_SP * density

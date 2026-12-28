@@ -27,6 +27,8 @@
     <string name="key_delete">Delete</string>
     <string name="key_enter">Enter</string>
     <string name="key_emoji">Emoji</string>
+    <string name="key_cursor_left">Cursor left</string>
+    <string name="key_cursor_right">Cursor right</string>
     <string name="key_space">Space</string>
     <string name="undo">Undo</string>
     <string name="screenshots">Allow screenshots of the keyboard</string>
