@@ -1,5 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    French and English are read together, always: the two subtypes say so to Android, which enables by itself only a
+    keyboard that names the system's language, or English (a keyboard that comes with the system and names none is
+    left off, and the device has no keyboard). They share one label, and nothing in the keyboard changes with them.
+-->
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:isDefault="true"
     android:settingsActivity="se.synthe.synthboard.SettingsActivity"
     android:supportsInlineSuggestions="true"
-    android:supportsSwitchingToNextInputMethod="true" />
+    android:supportsSwitchingToNextInputMethod="true">
+    <subtype
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/languages"
+        android:languageTag="fr" />
+    <subtype
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/languages"
+        android:languageTag="en" />
+</input-method>

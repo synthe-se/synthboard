@@ -14,4 +14,5 @@ Nothing has been released yet. So far:
 - Symbol pages laid out like Gboard's, with `<` and `>`, which were missing, and variants on a long press.
 - No permissions, no network code and no telemetry, checked on every release by `tools/check-release.sh`.
 - A television's remote in place of fingers: a ring that the arrows move over the keys and the bar, round the ends of a row; the centre key as a finger, with accents that wait for the arrows; Back; two keys for the cursor. On a television the keyboard is a card in the middle of the screen, and `-Psynthboard.onnx=false` builds it without ONNX Runtime, which a remote has no use for.
+- French and English declared to Android as the keyboard's languages, so that a device that ships Synthboard turns it on by itself.
 - A public release mode without tracing, third-party notices in Settings, CI for what needs no private data, and a training pipeline for public gestures.
