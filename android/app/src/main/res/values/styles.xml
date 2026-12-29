@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The settings screen: the system's own look. A television has its own, in values-television. -->
+    <style name="Settings" parent="@android:style/Theme.DeviceDefault.Settings" />
+</resources>

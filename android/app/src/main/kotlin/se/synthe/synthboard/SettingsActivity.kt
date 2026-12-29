@@ -7,12 +7,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings as AndroidSettings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
@@ -95,29 +100,82 @@ open class SettingsActivity : Activity() {
     private val store by lazy { getSharedPreferences(Settings.FILE, Context.MODE_PRIVATE) }
     private lateinit var list: LinearLayout
 
+    /**
+     * On a television the screen follows the system's own settings there: a panel at the side, rows from edge to
+     * edge, and the row in hand lit, since a remote has no finger to show where it is.
+     */
+    private val television by lazy { Settings.isTelevision(this) }
+    private val palette by lazy { Palette(this) }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         title = "Synthboard"
         list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val gutter = (GUTTER_DP * resources.displayMetrics.density).toInt()
+            val gutter = if (television) 0 else dp(GUTTER_DP)
             setPadding(gutter, gutter, gutter, gutter)
         }
         setContentView(ScrollView(this).apply {
             filterTouchesWhenObscured = true
             setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
+            if (television) setBackgroundColor(palette.background)
             addView(list)
         })
+        if (television) {
+            window.setLayout(dp(TV_PANEL_DP), ViewGroup.LayoutParams.MATCH_PARENT)
+            window.setGravity(Gravity.END)
+        }
     }
 
     override fun onResume() {
         super.onResume()
         list.removeAllViews()
+        if (television) {
+            list.addView(TextView(this).apply {
+                text = title
+                textSize = TV_TITLE_SP
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(palette.text)
+                setPadding(dp(TV_SIDE_DP), dp(TV_TITLE_TOP_DP), dp(TV_SIDE_DP), dp(TV_SIDE_DP))
+            })
+        }
         setup()
         typing()
         learned()
         action(R.string.third_party) { showThirdParty() }
+        if (television) (0 until list.childCount).map(list::getChildAt).firstOrNull(View::isFocusable)?.requestFocus()
     }
+
+    /** A row of the television's panel: as tall as the system's, lit from edge to edge when it is the one in hand. */
+    private fun <T : View> T.forRemote(): T = apply {
+        if (!television) return@apply
+        setPadding(dp(TV_SIDE_DP), 0, dp(TV_SIDE_DP), 0)
+        minimumHeight = dp(TV_ROW_DP)
+        stateListAnimator = null
+        (this as? TextView)?.let {
+            it.minHeight = dp(TV_ROW_DP)
+            it.textSize = TV_TEXT_SP
+            it.isAllCaps = false
+            it.typeface = Typeface.DEFAULT
+            it.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            it.setTextColor(palette.text)
+        }
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), ColorDrawable(palette.function))
+            addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
+        }
+    }
+
+    /** A line that only says something. */
+    private fun say(text: CharSequence) = TextView(this).apply {
+        this.text = text
+        if (television) {
+            textSize = TV_NOTE_SP
+            setPadding(dp(TV_SIDE_DP), dp(TV_NOTE_GAP_DP), dp(TV_SIDE_DP), dp(TV_NOTE_GAP_DP))
+        }
+    }.also(list::addView)
 
     /** The licences that travel with the code, a dialog so that no new component is exported. */
     private fun showThirdParty() {
@@ -140,7 +198,12 @@ open class SettingsActivity : Activity() {
         list.addView(TextView(this).apply {
             setText(text)
             textSize = HEADING_SP
-            setPadding(0, (GUTTER_DP * resources.displayMetrics.density).toInt(), 0, HEADING_GAP)
+            val side = if (television) dp(TV_SIDE_DP) else 0
+            setPadding(side, dp(GUTTER_DP), side, HEADING_GAP)
+            if (television) {
+                setTextColor(palette.accent)
+                typeface = Typeface.DEFAULT_BOLD
+            }
         })
     }
 
@@ -161,16 +224,18 @@ open class SettingsActivity : Activity() {
 
     private fun typing() {
         heading(R.string.typing)
-        toggle(R.string.haptics, Settings.HAPTICS)
-        toggle(R.string.trail, Settings.TRAIL)
+        // A remote neither shakes under the thumb nor draws a line
+        if (!television) {
+            toggle(R.string.haptics, Settings.HAPTICS)
+            toggle(R.string.trail, Settings.TRAIL)
+        }
         toggle(R.string.qwerty, Settings.QWERTY, false)
         toggle(R.string.autocorrect, Settings.AUTOCORRECT)
-        val label = TextView(this)
+        val label = say("")
         fun show(percent: Int) {
             label.text = getString(R.string.height, percent)
         }
         show(Settings.height(this, store))
-        list.addView(label)
         list.addView(SeekBar(this).apply {
             max = MAX_HEIGHT - MIN_HEIGHT
             progress = Settings.height(context, store) - MIN_HEIGHT
@@ -183,7 +248,7 @@ open class SettingsActivity : Activity() {
                 override fun onStartTrackingTouch(bar: SeekBar) = Unit
                 override fun onStopTrackingTouch(bar: SeekBar) = Unit
             })
-        })
+        }.forRemote())
     }
 
     private fun learned() {
@@ -203,7 +268,8 @@ open class SettingsActivity : Activity() {
             )
         }
         action(R.string.erase) { eraseEverything() }
-        if (Settings.hasTraceKey(this)) {
+        // The traces are of a finger's gestures: a remote makes none
+        if (Settings.hasTraceKey(this) && !television) {
             heading(R.string.development)
             list.addView(tryOut())
             toggle(R.string.record_traces, Settings.TRACES)
@@ -211,12 +277,12 @@ open class SettingsActivity : Activity() {
             toggle(R.string.neural, Settings.NEURAL)
             val traces = TraceProvider.file(this)
             if (traces.length() >= TraceProvider.MAX_BYTES) {
-                list.addView(TextView(this).apply { setText(R.string.traces_full) })
+                say(getText(R.string.traces_full))
             }
             action(R.string.send_traces) { sendTraces() }
             action(R.string.delete_traces) {
                 traces.delete()
-                list.addView(TextView(this).apply { setText(R.string.traces_deleted) })
+                say(getText(R.string.traces_deleted))
             }
         }
     }
@@ -253,7 +319,7 @@ open class SettingsActivity : Activity() {
             Vault.forget()
         }
         store.edit().remove(Settings.RECENTS).apply()
-        list.addView(TextView(this).apply { setText(R.string.erased) })
+        say(getText(R.string.erased))
     }
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
@@ -269,7 +335,7 @@ open class SettingsActivity : Activity() {
     /** Works on the I/O thread, after any save already queued, then says how it went. */
     private fun onFile(done: Int, failed: Int, work: () -> Unit) = Core.onIo {
         val message = if (runCatching(work).isSuccess) done else failed
-        runOnUiThread { list.addView(TextView(this).apply { setText(message) }) }
+        runOnUiThread { say(getText(message)) }
     }
 
     /** An export that fails must say so: Erase may come next. */
@@ -297,14 +363,14 @@ open class SettingsActivity : Activity() {
             setText(label)
             isChecked = store.getBoolean(key, default)
             setOnCheckedChangeListener { _: View, on: Boolean -> store.edit().putBoolean(key, on).apply() }
-        })
+        }.forRemote())
     }
 
     private fun action(label: Int, run: () -> Unit) {
         list.addView(Button(this).apply {
             setText(label)
             setOnClickListener { run() }
-        })
+        }.forRemote())
     }
 
     private companion object {
@@ -312,6 +378,20 @@ open class SettingsActivity : Activity() {
         const val IMPORT = 2
         const val TRY_OUT_LINES = 4
         const val GUTTER_DP = 20
+
+        /** The television's panel as the system's settings have it there: 360 dp wide, 24 dp at its sides, rows of 56 dp. */
+        const val TV_PANEL_DP = 360
+        const val TV_SIDE_DP = 24
+        const val TV_ROW_DP = 56
+
+        /** The panel's title starts under the 48 dp that a television may cut off at its edge (overscan). */
+        const val TV_TITLE_TOP_DP = 48
+        const val TV_TITLE_SP = 24f
+
+        /** A row's text and a note's, read from the sofa: the system's own sizes there. */
+        const val TV_TEXT_SP = 16f
+        const val TV_NOTE_SP = 14f
+        const val TV_NOTE_GAP_DP = 8
         const val HEADING_SP = 15f
         const val HEADING_GAP = 8
         const val MIN_HEIGHT = 75

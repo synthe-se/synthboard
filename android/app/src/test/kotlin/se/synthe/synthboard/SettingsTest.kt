@@ -117,6 +117,21 @@ class SettingsTest {
     }
 
     @Test
+    fun a_television_shows_what_a_remote_can_use_and_lights_the_row_in_hand() {
+        shadowOf(context.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK, true)
+        val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        val labels = texts(activity.window.decorView)
+        // A remote neither shakes nor draws, and makes no gesture to record
+        assertFalse(context.getString(R.string.haptics) in labels)
+        assertFalse(context.getString(R.string.trail) in labels)
+        assertFalse(context.getString(R.string.send_traces) in labels)
+        assertTrue(context.getString(R.string.autocorrect) in labels)
+        assertTrue(context.getString(R.string.erase) in labels)
+        // Without a finger to point with, the row in hand must show: each button has a look of its own under the focus
+        assertTrue(buttons(activity.window.decorView).all { it.background is android.graphics.drawable.StateListDrawable })
+    }
+
+    @Test
     fun a_public_build_has_no_development_section() {
         val activity = Robolectric.buildActivity(PublicBuild::class.java).setup().get()
         assertFalse(Settings.hasTraceKey(activity))
